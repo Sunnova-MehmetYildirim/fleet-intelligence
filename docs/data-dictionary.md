@@ -1,8 +1,8 @@
 # Data dictionary
 
-Fields below are the app snapshot. They are not Snowflake columns. The object names are the ones named in the IN-119 discovery notes. Values marked synthetic are placeholders because the source list of values was not in those notes.
+Fields below are the app snapshot contract. They are not Snowflake columns. Mock mode fills them from the synthetic catalog. Live mode fills the same contract from the portfolio adapters in the README. Values marked synthetic apply to mock mode.
 
-`data_mode` is always `mock`.
+`data_mode` is `mock` or `live`.
 
 ## Identity
 

@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Activity, AlertTriangle, Database, Radio, Unplug, Users } from "lucide-react";
 import { NOT_AVAILABLE, formatCount, formatLastUpdated, formatPercent } from "@/lib/format";
+import { RATE_TEXT_CLASS, oemRateTone } from "@/lib/oemRates";
 import type { Kpis } from "@/lib/types";
 
 function downstreamCards(kpis: Kpis): { count: string; countSub: string; rate: string; rateSub: string } {
@@ -44,10 +45,15 @@ export function KpiRow({
   const unit = kpis.unit;
   const downstream = downstreamCards(kpis);
   const gap = gapCard(kpis);
-  const unmappedLabel = unit === "dataloggers" ? "Unmapped dataloggers" : "Unmapped systems";
+  const configuredLabel = unit === "dataloggers" ? "Configured dataloggers" : unit === "sites" ? "Configured sites" : unit === "pids" ? "Configured PIDs" : "Expected systems";
+  const unmappedLabel = unit === "dataloggers" ? "Unmapped dataloggers" : unit === "sites" ? "Unmapped sites" : "Unmapped records";
+  const missingKnown = kpis.input_of_expected != null;
+  const missingValue = missingKnown ? formatCount(kpis.input_absent) : NOT_AVAILABLE;
+  const unmappedValue = kpis.unmapped == null ? NOT_AVAILABLE : formatCount(kpis.unmapped);
+  const unmappedSub = kpis.unmapped == null || !kpis.expected ? NOT_AVAILABLE : `${formatPercent(kpis.unmapped / kpis.expected)} of expected`;
   return (
-    <section>
-      <div className={compact ? "mb-0.5 flex items-center justify-between gap-2" : "mb-1 flex items-center justify-between gap-2"}>
+    <section className={compact ? "space-y-1" : "space-y-2"}>
+      <div className="mb-1 flex items-center justify-between gap-2">
         <h2 className="text-[13px] font-semibold text-[var(--text)]">
           {kpis.label}
           {live ? (
@@ -56,58 +62,46 @@ export function KpiRow({
             </span>
           ) : null}
         </h2>
-        <p className="text-[13px] text-[var(--muted)]">
+        <p className="shrink-0 text-right text-[12px] leading-tight text-[var(--muted)]">
           Last updated: {snapshotAt ? formatLastUpdated(snapshotAt) : "—"}
-          {windowLabel ? <span className="ml-2">Window: {windowLabel}</span> : null}
+          {windowLabel ? <span className="mt-0.5 block">SQL window: {windowLabel}</span> : null}
         </p>
       </div>
-      <div className={compact ? "grid gap-2 sm:grid-cols-2 xl:grid-cols-6" : "grid gap-2 sm:grid-cols-2 xl:grid-cols-6"}>
-        <Card compact={compact} icon={<Users className={compact ? "h-7 w-7" : "h-4 w-4"} />} tone="bg-slate-100 text-slate-700" label={live || unit === "dataloggers" ? "Configured dataloggers" : "Expected Systems"} value={formatCount(kpis.expected)} sub={`Eligible ${unit}`} />
-        <Card
-          compact={compact}
-          icon={<Radio className={compact ? "h-7 w-7" : "h-4 w-4"} />}
-          tone="bg-emerald-50 text-emerald-700"
-          label={live ? "Upstream telemetry" : "Input Telemetry"}
-          value={formatCount(kpis.input_present)}
-          sub={`${formatPercent(kpis.input_of_expected)} of expected`}
-          hint={kpis.input_unknown ? `${formatCount(kpis.input_unknown)} unknown, not counted as zero` : undefined}
+      <div className="grid gap-2 md:grid-cols-2">
+        <RateCard
+          icon={<Radio className="h-5 w-5" />}
+          label="Upstream Communication Rate"
+          rate={kpis.input_of_expected}
+          detail={missingKnown ? `${formatCount(kpis.input_present)} of ${formatCount(kpis.expected)} ${unit}` : "Upstream evidence was not read"}
         />
-        <Card
-          compact={compact}
-          icon={<Database className={compact ? "h-7 w-7" : "h-4 w-4"} />}
-          tone="bg-teal-50 text-teal-700"
-          label={live || unit === "dataloggers" ? "Downstream in Snowflake" : "Snowflake Telemetry"}
-          value={downstream.count}
-          sub={downstream.countSub}
-          hint={kpis.snowflake_unknown ? `${formatCount(kpis.snowflake_unknown)} unknown, not counted as zero` : undefined}
-        />
-        <Card
-          compact={compact}
-          icon={<Activity className={compact ? "h-7 w-7" : "h-4 w-4"} />}
-          tone="bg-emerald-50 text-emerald-700"
-          label={live || unit === "dataloggers" ? "Downstream rate" : "Reporting Rate"}
-          value={downstream.rate}
-          sub={downstream.rateSub}
-        />
-        <Card
-          compact={compact}
-          icon={<AlertTriangle className={compact ? "h-7 w-7" : "h-4 w-4"} />}
-          tone="bg-orange-50 text-orange-700"
-          label="Pipeline Gaps"
-          value={gap.value}
-          sub={gap.sub}
-          hint="Stage walk, not expected minus Snowflake"
-        />
-        <Card
-          compact={compact}
-          icon={<Unplug className={compact ? "h-7 w-7" : "h-4 w-4"} />}
-          tone="bg-violet-50 text-violet-700"
-          label={unmappedLabel}
-          value={formatCount(kpis.unmapped)}
-          sub={`${formatPercent(kpis.expected ? kpis.unmapped / kpis.expected : null)} of expected`}
+        <RateCard
+          icon={<Activity className="h-5 w-5" />}
+          label="Downstream Reporting Rate"
+          rate={kpis.reporting_rate}
+          detail={kpis.downstream_status === "available" ? `${formatCount(kpis.reporting)} of ${formatCount(kpis.expected)} ${unit}` : downstream.rateSub}
         />
       </div>
+      <div className="mt-2 grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+        <Card icon={<Users className="h-4 w-4" />} tone="bg-slate-100 text-slate-700" label={configuredLabel} value={formatCount(kpis.expected)} sub="Same denominator for both rates" />
+        <Card icon={<AlertTriangle className="h-4 w-4" />} tone="bg-orange-50 text-orange-700" label="Pipeline gaps" value={gap.value} sub={gap.sub} hint="Confirmed only when upstream evidence exists and downstream evidence is absent. Missing telemetry alone is not a gap." />
+        <Card icon={<Unplug className="h-4 w-4" />} tone="bg-violet-50 text-violet-700" label={unmappedLabel} value={unmappedValue} sub={unmappedSub} hint="No identity map. Not an offline device." />
+        <Card icon={<Database className="h-4 w-4" />} tone="bg-sky-50 text-sky-800" label="Missing telemetry" value={missingValue} sub={missingKnown ? "No upstream evidence in the SQL window" : NOT_AVAILABLE} hint="Missing telemetry is not proof of a physical communication failure." />
+      </div>
+      <p className="mt-1 text-right text-[12px] text-[var(--muted)]">Confirmed physical communication failures: {NOT_AVAILABLE}. Missing telemetry is not a truck roll.</p>
     </section>
+  );
+}
+
+function RateCard({ icon, label, rate, detail }: { icon: ReactNode; label: string; rate: number | null; detail: string }) {
+  return (
+    <article className="rounded-lg border border-[var(--line)] bg-[var(--card)] px-4 py-3 shadow-card">
+      <div className="flex items-center gap-2 text-[13px] font-medium text-[var(--text)]">
+        <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700">{icon}</span>
+        {label}
+      </div>
+      <div className={`mt-1 text-4xl font-bold leading-none ${RATE_TEXT_CLASS[oemRateTone(rate)]}`}>{formatPercent(rate)}</div>
+      <div className="mt-1 text-[13px] text-[var(--muted)]">{detail}</div>
+    </article>
   );
 }
 

@@ -5,6 +5,7 @@ import { UserMenu } from "@/components/UserMenu";
 import { Button } from "@/components/ui/button";
 import { useApp } from "@/context";
 import { useFilterControls } from "@/lib/useFilters";
+import type { FilterState } from "@/lib/filters";
 import { periodLabel, REPORTING_PERIODS, selectedPeriod, type ReportingPeriod } from "@/lib/reportingPeriod";
 import { cn } from "@/lib/utils";
 
@@ -73,7 +74,41 @@ export function PageHeader({
           : null}
         <ReportingPeriodControl />
       </div>
+      <ActiveFilters />
     </header>
+  );
+}
+
+const FILTER_LABELS: Partial<Record<keyof FilterState, string>> = {
+  originator: "Originator",
+  oem: "OEM",
+  financial_account: "Financial account",
+  finance_type: "Finance type",
+  fund: "Fund",
+  reporting_status: "Status",
+  q: "Search",
+};
+
+function ActiveFilters() {
+  const { filters, onChange } = useFilterControls();
+  const chips = (Object.keys(FILTER_LABELS) as (keyof FilterState)[])
+    .filter((key) => filters[key])
+    .map((key) => ({ key, label: FILTER_LABELS[key] || key, value: filters[key] }));
+  if (!chips.length) return null;
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-1">
+      <span className="text-[12px] text-[var(--muted)]">Active filters</span>
+      {chips.map((chip) => (
+        <button
+          key={chip.key}
+          type="button"
+          onClick={() => onChange(chip.key, "")}
+          className="rounded-full border border-[var(--line)] bg-[var(--card)] px-2 py-0.5 text-[12px] text-[var(--text)]"
+        >
+          {chip.label}: {chip.value} ×
+        </button>
+      ))}
+    </div>
   );
 }
 

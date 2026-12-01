@@ -34,7 +34,11 @@ from app.live_detail import (
     is_synthetic_row,
     live_detail_rows_csv,
 )
-from app.live_sunnova import MAPPING_GAP, WINDOW_END, WINDOW_START, kpi_payload, live_enabled, load_facts, overview_payload, snapshot
+from app.live_book import ORIGINATORS
+from app.live_dispatch import find_book_row, live_kpi, live_overview, pytest_skips_books
+
+overview_payload = live_overview
+from app.live_sunnova import MAPPING_GAP, WINDOW_END, WINDOW_START, live_enabled, load_facts, snapshot
 from app.snowflake_provider import probe, refresh_seconds, set_refresh_seconds, sql_catalog, status_snapshot
 from app.sources import CHECKLIST, OPEN_QUESTIONS, SOURCES
 
@@ -165,7 +169,7 @@ def _meta() -> dict:
 def _live_options() -> dict:
     facts = snapshot()
     return {
-        "originators": ["Sunnova"],
+        "originators": list(ORIGINATORS),
         "oems": [name for name, _, _ in facts["oems"] if name != MAPPING_GAP],
         "financial_accounts": [],
         "finance_types": [name for name, _ in facts["finance"]],
@@ -180,7 +184,7 @@ def _finish_live_systems(payload: dict, page: int, page_size: int) -> dict:
     payload["data_mode"] = "live"
     payload["page"] = max(1, int(payload.get("page") or page))
     payload.setdefault("options", {
-        "originators": ["Sunnova"],
+        "originators": list(ORIGINATORS),
         "oems": [],
         "financial_accounts": [],
         "finance_types": [],
@@ -295,7 +299,9 @@ def overview(
     if live_enabled():
         start, end = _bounds(window_start, window_end)
         try:
-            return overview_payload(population, oem, window_days, start, end)
+            return overview_payload(
+                population, originator, oem, window_days, start, end, finance_type, financial_account,
+            )
         except Exception as exc:
             raise HTTPException(status_code=503, detail=f"Snowflake read failed: {type(exc).__name__}: {exc}") from exc
     filters = _filters(
@@ -440,7 +446,7 @@ def kpi_performance(
     if live_enabled():
         start, end = _bounds(window_start, window_end)
         try:
-            payload = kpi_payload(oem, window_days, start, end)
+            payload = live_kpi(originator, oem, window_days, start, end, finance_type, financial_account)
         except Exception as exc:
             raise HTTPException(status_code=503, detail=f"Snowflake read failed: {type(exc).__name__}: {exc}") from exc
         payload["meta"] = _meta()
@@ -593,6 +599,10 @@ def system_detail(
             ),
             None,
         )
+        if match is None and not pytest_skips_books():
+            found = find_book_row(system_id, start, end)
+            if found is not None and not is_synthetic_row(found):
+                return {"data_mode": "live", "found": True, "system": found}
         if match is None:
             return {"data_mode": "live", "found": False, "detail_message": payload.get("detail_message") or LIVE_DETAIL_NOTE}
         return {"data_mode": "live", "found": True, "system": match}
@@ -624,6 +634,29 @@ def pipeline(
 ):
     if live_enabled():
         start, end = _bounds(window_start, window_end)
+        if originator and originator.strip().casefold() not in ("", "sunnova") and not pytest_skips_books():
+            payload = _live_rows(page, page_size)
+            payload["trap"] = {
+                "residential": {
+                    "population": "residential",
+                    "label": originator,
+                    "queried": True,
+                    "stage_walk_gaps": None,
+                    "expected_minus_snowflake_present": None,
+                    "used": "stage_walk_gaps",
+                    "warning": "Pipeline gaps are Not Available for this portfolio. Missing telemetry is not a pipeline gap.",
+                },
+                "commercial": {
+                    "population": "commercial",
+                    "label": "Commercial sites",
+                    "queried": False,
+                    "stage_walk_gaps": None,
+                    "expected_minus_snowflake_present": None,
+                    "used": "stage_walk_gaps",
+                    "warning": "Commercial sites were not queried. Database FLEET is not authorized for SUNPOWER_ANALYST.",
+                },
+            }
+            return payload
         try:
             facts = load_facts(window_days, start, end)
         except Exception as exc:

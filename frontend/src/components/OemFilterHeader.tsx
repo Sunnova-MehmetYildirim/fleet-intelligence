@@ -108,10 +108,10 @@ export function OemFilterHeader({
         <RateCard
           icon={<AlertTriangle className="h-4 w-4" />}
           tone="border-rose-200 bg-rose-50 text-rose-800"
-          label="Not Reporting"
+          label="Missing telemetry"
           value={formatPercent(silentRate)}
           detail={`${formatCount(silent)} dataloggers`}
-          note="no interval in the window"
+          note="not a confirmed physical failure"
         />
         <RateCard
           icon={<RefreshCw className="h-4 w-4" />}

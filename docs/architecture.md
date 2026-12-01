@@ -1,6 +1,6 @@
 # Architecture
 
-Fleet Intelligence v0.1 is a local React app and a FastAPI process. The API classifies an in-memory snapshot. Nothing is written to Snowflake, Salesforce, or an OEM.
+Fleet Intelligence v0.1 is a local React app and a FastAPI process. Mock mode classifies an in-memory snapshot. Live mode reads Snowflake through portfolio adapters and does not write to Snowflake, Salesforce, or an OEM.
 
 ## Populations
 
@@ -10,6 +10,22 @@ Residential and commercial never share a denominator.
 - Commercial rows are FLEET `SITE_ID` sites, plus unmapped feeds that are kept in the catalog and left out of the site denominator.
 
 The Overview shows both expected counts and fills the KPI row from the population you select. The two counts are not added.
+
+## Live Snowflake path
+
+`SNOWFLAKE_LIVE=true` does not serve the synthetic catalog. Preset windows end on 2026-11-28. `actual_intervals_7day` is a Sunnova downstream field for 2026-11-22 through 2026-11-28 only.
+
+| Portfolio | Module | Grain | What is calculated | What stays Not Available |
+| --- | --- | --- | --- | --- |
+| Sunnova | `live_sunnova.py`, `live_detail.py` | Datalogger (installed monitor serial) | Configured count, upstream intervals, downstream on the validated week, OEM from `DATA_SOURCE`, pipeline gaps, unmapped meter rows, paged detail | Downstream outside that week. SPEAR. Recovery classes. |
+| SunPower | `live_sunpower.py` | Site (`SITE_KEY`) | Contract sites and date-filtered non-null kWh on `FACTPRODMETRICS_DAILY` | Upstream ingest. OEM. Pipeline gaps. |
+| GoodLeap | `live_goodleap.py` | Site (`SITE_ID`) | Design sites, manufacturer, date-filtered non-null kWh on `PUBLIC_PRODUCTION_DATA` | Downstream. Pipeline gaps. |
+| PosiGen | `live_posigen.py` | PID | Tape PIDs, OEM crosswalk, date-filtered PDR intervals joined by `OEM_ID` = meter `SITE_ID` | Monthly downstream fact, which is not in the catalog. Pipeline gaps. |
+| Commercial | none | Site | Not queried | Database `FLEET` is not authorized for `SUNPOWER_ANALYST`. |
+
+Sunnova dataloggers, SunPower sites, GoodLeap sites, and PosiGen PIDs are never summed. The originator filter selects one residential book. Commercial stays off that filter. Detail search and pagination run in SQL with `LIMIT`/`OFFSET`. A catalog pass on 2026-11-30 listed other databases and schemas (PosiGen warehouses, `PUBLIC_SSM_AMPION`, `PUBLIC_SSM_SOLIGENT`, `PUBLIC_SSM_SUNNOVA`, `DATAMART_COMMERCIAL_OM`). Their joins were not validated, so they are not on the dashboard.
+
+Recovery counts on the Overview are Not Available in both modes. The Recovery page keeps labeled mock cases only when `SNOWFLAKE_LIVE` is unset. Live recovery has the field list and no `SYS-*` rows. SPEAR models remain in the mock adapters and are not an Overview panel.
 
 ## Adapters
 
@@ -62,7 +78,7 @@ Vite, React, TypeScript, Tailwind, shadcn-style `Button` (`class-variance-author
 
 ## Pre-live checklist
 
-Do these before any live warehouse mode. None of them are done.
+Sunnova, SunPower, GoodLeap, and PosiGen objects below were confirmed in `INFORMATION_SCHEMA` on 2026-11-30. Commercial `FLEET` was not. Distinct originator and portfolio value counts were not aggregated.
 
 1. Object existence. Confirm every object in the data dictionary is actually deployed. Git names were not re-queried.
 2. Columns. Confirm names and types. Do not run the SQL files until that review. `MAIN_DATA_SOURCE_MAPPING` columns and `DIM_SITE.STATUS` values are still unknown.

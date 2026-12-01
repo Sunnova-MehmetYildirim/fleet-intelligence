@@ -83,8 +83,8 @@ SOURCES = [
 CHECKLIST = [
     {
         "item": "Object existence",
-        "status": "Not done",
-        "detail": "Confirm each object in this catalog exists in the target account. No live Snowflake session was available. Git names can drift from deployed objects.",
+        "status": "Partial",
+        "detail": "2026-11-30 metadata pass. Sunnova Salesforce views, PDR daily and meter tables, SP fact and contract dim, GoodLeap design and production, and PosiGen tape and OEM crosswalk are visible. FACT_ASSET_PRODUCTION_MONTHLY was not found. Database FLEET is not authorized. Distinct originator and portfolio counts were not aggregated.",
     },
     {
         "item": "Columns",
@@ -125,7 +125,7 @@ CHECKLIST = [
 
 OPEN_QUESTIONS = [
     "Which status is the expected population: asset In Service, account Open, placed-in-service date, or a DIM_SITE status whose values were not listed?",
-    "No live Snowflake session was available. Deployed objects, grants, row counts, and share lag are unverified.",
+    "A 2026-11-30 Snowflake metadata pass confirmed the live objects named in the README. Distinct originator, portfolio, and OEM value counts were not aggregated. Database FLEET is not authorized.",
     "PosiGen is not a branch of FACT_ASSET_SOLAR_TELEMETRY_DAILY. The monthly path joins OEM_ID to the PDR meter. Whether a live PosiGen loader exists after the 2026-08 snapshot is unknown.",
     "FACT_ASSET_SOLAR_TELEMETRY_DAILY.ASSET_ID collides across books: SunPower site key, GoodLeap site id, and Sunnova financial-account name. The published fact has no originator column.",
     "AS_OF_DATE on the PDR rolling model is not last production. It can advance on estimates, adjustments, and silent systems. DIM_FINANCIAL_ACCOUNT.AS_OF_DATE is a collections date. GoodLeap file-name dates and load timestamps are also the wrong clock.",

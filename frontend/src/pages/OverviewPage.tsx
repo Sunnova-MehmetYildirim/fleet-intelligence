@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { Link, useLocation } from "react-router-dom";
 import { CoverageAndTables, DashboardCharts } from "@/components/DashboardCharts";
 import { FleetTelemetryDetails } from "@/components/FleetTelemetryDetails";
 import { QueryBar } from "@/components/QueryBar";
@@ -14,14 +13,7 @@ import { downloadCsv, useApi } from "@/lib/api";
 import { toQuery } from "@/lib/filters";
 import { sliceLiveOem } from "@/lib/oemSlice";
 import { useFilterControls } from "@/lib/useFilters";
-import type { OverviewResponse, RecoverySummary } from "@/lib/types";
-
-const RECOVERY_CELLS: { key: keyof RecoverySummary["counts"]; label: string }[] = [
-  { key: "backend", label: "Backend" },
-  { key: "remote", label: "Remote" },
-  { key: "truck_roll", label: "Truck roll" },
-  { key: "needs_investigation", label: "Investigate" },
-];
+import type { OverviewResponse } from "@/lib/types";
 
 export function OverviewPage() {
   const { filters, onChange } = useFilterControls();
@@ -79,7 +71,6 @@ export function OverviewPage() {
         ) : commercialOff && scope === "commercial" ? (
           <p className="rounded-md border border-[var(--line)] bg-[var(--card)] px-3 py-2 text-sm text-[var(--muted)]">Commercial sites. {NOT_AVAILABLE}</p>
         ) : block ? <KpiRow kpis={block.kpis} compact live={data?.data_mode === "live"} snapshotAt={data?.snapshot_at} windowLabel={windowLabel} /> : null}
-        {data?.recovery && data.data_mode !== "live" ? <RecoveryStrip summary={data.recovery[scope]} /> : null}
       </div>
       {commercialOff && scope === "commercial" ? null : block ? (
         <div className="mt-1 space-y-1">
@@ -96,24 +87,3 @@ export function OverviewPage() {
   );
 }
 
-function RecoveryStrip({ summary }: { summary: RecoverySummary }) {
-  const location = useLocation();
-  const search = new URLSearchParams(location.search);
-  search.set("recovery_scope", summary.population);
-  return (
-    <Link
-      to={{ pathname: "/recovery", search: search.toString() }}
-      data-testid="recovery-summary"
-      className="flex h-7 items-center gap-2 overflow-hidden rounded-md border border-[var(--line)] bg-[var(--card)] px-2 text-[12px] leading-none text-[var(--text)] shadow-card"
-    >
-      <span className="shrink-0 font-semibold">Recovery</span>
-      <span className="shrink-0 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 ring-1 ring-amber-200">Provisional</span>
-      {RECOVERY_CELLS.map((cell) => (
-        <span key={cell.key} className="shrink-0 text-[var(--muted)]">
-          {cell.label} <span className="font-bold text-[var(--text)]">{summary.counts[cell.key]}</span>
-        </span>
-      ))}
-      <span className="ml-auto truncate text-[var(--muted)]">Potential only. Not verified restores.</span>
-    </Link>
-  );
-}

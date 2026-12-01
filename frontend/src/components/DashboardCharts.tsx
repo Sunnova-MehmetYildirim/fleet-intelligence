@@ -1,7 +1,6 @@
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, Code2, Search, Truck, Wifi } from "lucide-react";
 import { Cell, Pie, PieChart, ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, LabelList } from "recharts";
 import { DONUT_COLOR, NOT_AVAILABLE, STATUS_LABEL, formatCount, formatPercent } from "@/lib/format";
-import { spearNotQueried } from "@/lib/availability";
 import { RATE_BAR_FILL, RATE_TEXT_CLASS, isMappingGap, oemRateTone } from "@/lib/oemRates";
 import type { OverviewBlock } from "@/lib/types";
 import { StatusChip } from "@/components/StatusChip";
@@ -186,85 +185,46 @@ export function DashboardCharts({
         </div>
       </article>
 
-      <SpearPanel block={block} population={population} compact={compact} />
+      <RecoveryOpportunitiesPanel compact={compact} />
     </div>
   );
 }
 
-function UnavailablePanel({ title, compact = false }: { title: string; compact?: boolean }) {
-  return (
-    <article className={compact ? "self-start rounded-md border border-[var(--line)] bg-[var(--card)] px-2.5 py-2 shadow-card" : "self-start rounded-lg border border-[var(--line)] bg-[var(--card)] p-3 shadow-card"}>
-      <h3 className="text-[15px] font-semibold text-[var(--text)]">{title}</h3>
-      <p className="mt-1 text-sm text-[var(--muted)]">{NOT_AVAILABLE}</p>
-    </article>
-  );
-}
+const RECOVERY_ROWS = [
+  { key: "backend", label: "Backend Fixes", detail: "Software, data, and pipeline fixes without homeowner contact", icon: Code2, tone: "bg-emerald-50 text-emerald-700" },
+  { key: "remote", label: "Remote Recovery", detail: "Potential recovery without a truck roll", icon: Wifi, tone: "bg-sky-50 text-sky-700" },
+  { key: "truck_roll", label: "Truck Roll Candidates", detail: "Evidence suggests on-site intervention may be required", icon: Truck, tone: "bg-amber-50 text-amber-700" },
+  { key: "needs_investigation", label: "Needs Investigation", detail: "Insufficient diagnostic evidence", icon: Search, tone: "bg-slate-100 text-slate-600" },
+];
 
-function SpearPanel({ block, population, compact = false }: { block: OverviewBlock; population: "residential" | "commercial"; compact?: boolean }) {
-  const spear = block.spear;
-  if (spearNotQueried(spear)) {
-    return <UnavailablePanel title="SPEAR Readiness" compact={compact} />;
-  }
-  if (!spear.applicable || population === "commercial") {
-    return (
-      <article className={compact ? "flex h-full min-h-0 flex-col overflow-hidden rounded-md border border-[var(--line)] bg-[var(--card)] px-2.5 py-1.5 shadow-card" : "rounded-lg border border-[var(--line)] bg-[var(--card)] p-3 shadow-card"}>
-        <h3 className="text-[15px] font-semibold text-[var(--text)]">SPEAR Readiness</h3>
-        <p className="mt-1 text-sm text-[var(--text)]">Not applicable to this population.</p>
-        <p className="mt-2 text-xs text-[var(--muted)]">{spear.note}</p>
-        <p className="mt-4 rounded-lg bg-slate-50 p-3 text-xs text-[var(--muted)] dark:bg-slate-900">
-          SPEAR is for expected energy / simulation and is not part of the telemetry funnel. GoodLeap, PosiGen, and commercial sites are not scored as 0%.
-        </p>
-      </article>
-    );
-  }
-  const rate = spear.rate ?? 0;
-  const ink = useChartInk();
+function RecoveryOpportunitiesPanel({ compact = false }: { compact?: boolean }) {
   return (
-    <article className={compact ? "flex h-full min-h-0 flex-col overflow-hidden rounded-md border border-[var(--line)] bg-[var(--card)] px-2.5 py-1.5 shadow-card" : "rounded-lg border border-[var(--line)] bg-[var(--card)] p-3 shadow-card"}>
-      <h3 className="text-[15px] font-semibold text-[var(--text)]">SPEAR Readiness</h3>
-      <p className="text-[13px] text-[var(--muted)]">Sunnova and SunPower only</p>
-      <div className={compact ? "mt-1 flex min-h-0 flex-1 items-center gap-3" : "mt-2 flex items-center gap-4"}>
-        <Gauge rate={rate} track={ink.track} compact={compact} />
-        <div className="space-y-2 text-sm">
-          {spear.by_originator.map((row) => (
-            <div key={row.originator} className="flex items-center justify-between gap-4">
-              <span>{row.originator}</span>
-              <span className="font-bold text-[var(--green)]">{formatPercent(row.rate)}</span>
-            </div>
-          ))}
+    <article className={compact ? "flex h-full min-h-0 flex-col overflow-hidden rounded-md border border-emerald-200 bg-[var(--card)] px-2.5 py-1.5 shadow-card" : "rounded-lg border border-emerald-200 bg-[var(--card)] p-3 shadow-card"}>
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <h3 className="text-[15px] font-semibold text-[var(--text)]">Recovery Opportunities</h3>
+          <p className="text-[12px] leading-tight text-[var(--muted)]">Potential recovery paths for non-reporting dataloggers</p>
         </div>
+        <Link to="/recovery" className="shrink-0 text-xs font-medium text-[var(--green)]">View All →</Link>
       </div>
-      <p className="mt-1 shrink-0 text-center text-sm font-bold text-[var(--text)]">
-        {formatCount(spear.simulating)} of {formatCount(spear.applicable_systems)} systems
-      </p>
-      <p className={compact ? "mt-0.5 text-center text-[13px] text-[var(--muted)]" : "mt-1 text-center text-xs text-[var(--muted)]"}>
-        {formatCount(spear.configured_not_simulating)} configured and not simulating. That is a SPEAR gap, not a telemetry gap.
-      </p>
-      <p className={compact ? "mt-1 flex gap-2 rounded-md bg-slate-50 px-2 py-1 text-[13px] leading-snug text-[var(--muted)] dark:bg-slate-900" : "mt-2 flex gap-2 rounded-md bg-slate-50 px-2 py-1.5 text-sm text-[var(--muted)] dark:bg-slate-900"}>
-        <span className="mt-0.5 inline-block h-4 w-4 shrink-0 rounded-full border border-slate-300 text-center text-[10px]">i</span>
-        SPEAR is for expected energy / simulation and is not part of the telemetry funnel.
-      </p>
+      <ul className="mt-1 min-h-0 flex-1 space-y-1 overflow-auto">
+        {RECOVERY_ROWS.map((row) => (
+          <li key={row.key}>
+            <Link to={`/recovery?category=${row.key}`} className="flex items-center gap-2 rounded-md border border-[var(--line)] px-2 py-1 hover:border-[var(--green)]">
+              <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md ${row.tone}`}>
+                <row.icon className="h-3.5 w-3.5" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[13px] font-semibold leading-tight text-[var(--text)]">{row.label}</span>
+                <span className="block truncate text-[11px] leading-tight text-[var(--muted)]">{row.detail}</span>
+              </span>
+              <span className="shrink-0 text-[12px] font-medium text-[var(--muted)]">{NOT_AVAILABLE}</span>
+            </Link>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-1 text-[11px] leading-snug text-[var(--muted)]">Counts stay Not Available until diagnostic evidence supports a class. Missing telemetry alone is not a truck roll.</p>
     </article>
-  );
-}
-
-function Gauge({ rate, track, compact = false }: { rate: number; track: string; compact?: boolean }) {
-  const length = 220;
-  return (
-    <div className={compact ? "relative h-[72px] w-[120px]" : "relative h-[110px] w-[180px]"}>
-      <svg viewBox="0 0 180 110" className="h-full w-full">
-        <path d="M16 96 A74 74 0 0 1 164 96" fill="none" stroke={track} strokeWidth="12" strokeLinecap="round" />
-        <path
-          d="M16 96 A74 74 0 0 1 164 96"
-          fill="none"
-          stroke="#12a150"
-          strokeWidth="12"
-          strokeLinecap="round"
-          strokeDasharray={`${Math.max(0, Math.min(1, rate)) * length} ${length}`}
-        />
-      </svg>
-      <div className={compact ? "absolute inset-x-0 bottom-0 text-center text-lg font-bold" : "absolute inset-x-0 bottom-2 text-center text-2xl font-bold"}>{formatPercent(rate)}</div>
-    </div>
   );
 }
 
@@ -490,7 +450,7 @@ export function CoverageAndTables({
       </article>
       <article className={compact ? "flex h-full min-h-0 flex-col overflow-hidden rounded-md border border-[var(--line)] bg-[var(--card)] px-2.5 py-1.5 shadow-card" : "rounded-lg border border-[var(--line)] bg-[var(--card)] p-3 shadow-card"}>
         <div className="flex shrink-0 items-center justify-between">
-          <h3 className="text-[15px] font-semibold text-[var(--text)]">System Exceptions</h3>
+          <h3 className="text-[15px] font-semibold text-[var(--text)]">{block.kpis.unit === "dataloggers" ? "Datalogger Exceptions" : "Exceptions"}</h3>
           <Link to={viewAll} className="text-xs font-medium text-[var(--green)]">View All</Link>
         </div>
         {explanation ? (

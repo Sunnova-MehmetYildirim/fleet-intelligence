@@ -127,7 +127,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <div className="inline-flex items-center gap-2 rounded-full bg-white/10 px-3 py-1 text-xs">
             <span className="h-2 w-2 rounded-full bg-emerald-400" />
             <span className="font-medium">MVP v0.1</span>
-            {live ? <span className="text-slate-300">Live Snowflake</span> : null}
+            <span className="text-slate-300">{live ? "Live" : "Mock"}</span>
           </div>
           <div className="flex rounded-lg bg-white/10 p-0.5">
             <button

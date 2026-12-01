@@ -69,7 +69,7 @@ export type Kpis = {
   reporting: number;
   reporting_rate: number | null;
   pipeline_gaps: number | null;
-  unmapped: number;
+  unmapped: number | null;
   input_of_expected: number | null;
   snowflake_of_expected: number | null;
   downstream_status?: "available" | "unavailable" | "not_split";

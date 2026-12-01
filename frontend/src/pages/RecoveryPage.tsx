@@ -1,9 +1,9 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { PageHeader } from "@/components/PageHeader";
 import { PopulationBanner } from "@/components/PopulationBanner";
 import { QueryBar } from "@/components/QueryBar";
-import { NOT_AVAILABLE } from "@/lib/format";
+import { NOT_AVAILABLE, formatCount } from "@/lib/format";
 import { downloadCsv, useApi } from "@/lib/api";
 import { toQuery } from "@/lib/filters";
 import { useFilterControls } from "@/lib/useFilters";
@@ -95,7 +95,14 @@ export function RecoveryPage() {
   const [params] = useSearchParams();
   const initial = params.get("recovery_scope") === "commercial" ? "commercial" : "residential";
   const [scope, setScope] = useState<"residential" | "commercial">(initial);
-  const [category, setCategory] = useState<CategoryKey>("backend");
+  const requested = params.get("category");
+  const initialCategory: CategoryKey = requested === "remote" || requested === "truck_roll" || requested === "needs_investigation" || requested === "backend" ? requested : "backend";
+  const [category, setCategory] = useState<CategoryKey>(initialCategory);
+  useEffect(() => {
+    if (requested === "remote" || requested === "truck_roll" || requested === "needs_investigation" || requested === "backend") {
+      setCategory(requested);
+    }
+  }, [requested]);
   const query = toQuery(filters, { population: scope });
   const { data, error, loading } = useApi<RecoveryResponse>(`/api/recovery?${query}`);
   const block = data?.[scope];
@@ -122,10 +129,45 @@ export function RecoveryPage() {
       {error ? <p className="text-sm text-rose-700">{error}</p> : null}
       {loading && !data ? <p className="text-sm text-[var(--muted)]">Loading…</p> : null}
       {data?.data_mode === "live" || data?.queried === false ? (
-        <p className="rounded-md border border-[var(--line)] bg-[var(--card)] px-3 py-2 text-sm text-[var(--muted)]">Recovery. {NOT_AVAILABLE}</p>
+        <section className="rounded-lg border border-[var(--line)] bg-[var(--card)] shadow-card">
+          <div className="border-b border-[var(--line)] px-3 py-2">
+            <h2 className="text-[15px] font-semibold text-[var(--text)]">Recovery Opportunities</h2>
+            <p className="text-[13px] text-[var(--muted)]">Live. {NOT_AVAILABLE}. Diagnostic evidence was not read from Snowflake. No synthetic rows are shown.</p>
+          </div>
+          <div className="grid gap-2 p-3 md:grid-cols-4">
+            {[
+              ["backend", "Backend Fixes"],
+              ["remote", "Remote Recovery"],
+              ["truck_roll", "Truck Roll Candidates"],
+              ["needs_investigation", "Needs Investigation"],
+            ].map(([key, label]) => (
+              <button key={key} type="button" onClick={() => setCategory(key as CategoryKey)} className={cn("rounded-lg border px-3 py-2 text-left", category === key ? "border-emerald-600 bg-[var(--green-soft)]" : "border-[var(--line)]")}>
+                <div className="text-[13px] font-semibold">{label}</div>
+                <div className="mt-1 text-lg font-bold text-[var(--muted)]">{NOT_AVAILABLE}</div>
+              </button>
+            ))}
+          </div>
+          <div className="overflow-x-auto px-3 pb-3">
+            <table className="w-full min-w-[1100px] text-left text-[13px]">
+              <thead>
+                <tr>
+                  {["Serial", "System ID", "OEM", "Originator", "Financial account", "Finance type", "Suspected cause", "Evidence", "Recommended action", "Confidence", "Status", "Verified outcome"].map((heading) => (
+                    <th key={heading} className="px-2 py-1.5 font-bold">{heading}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td colSpan={12} className="px-2 py-3 text-[var(--muted)]">{NOT_AVAILABLE}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
       ) : data && block ? (
         <>
           <div className="flex flex-wrap items-center gap-2 text-[13px] text-[var(--muted)]">
+            <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-200">Mock</span>
             <span>{data.rule}</span>
             <span className="font-medium text-[var(--text)]">{data.disclaimer}</span>
           </div>
@@ -141,7 +183,7 @@ export function RecoveryPage() {
                 )}
               >
                 <div className="text-[13px] font-semibold text-[var(--text)]">{item.label}</div>
-                <div className="mt-1 text-2xl font-bold leading-none text-[var(--text)]">{block.counts[item.key]}</div>
+                <div className="mt-1 text-2xl font-bold leading-none text-[var(--text)]">{formatCount(block.counts[item.key])}</div>
                 <p className="mt-1 text-[12px] leading-snug text-[var(--muted)]">{item.summary}</p>
               </button>
             ))}

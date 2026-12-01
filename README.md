@@ -1,6 +1,6 @@
 # SunStrong Fleet Intelligence v0.1
 
-Local IN-119 telemetry pipeline dashboard. It runs on a deterministic synthetic snapshot. It does not query Snowflake, call OEM APIs, or deploy anywhere.
+Local IN-119 telemetry pipeline dashboard. Mock mode serves a deterministic synthetic snapshot. Live mode (`SNOWFLAKE_LIVE=true`) reads Snowflake with the portfolio adapters below. It does not call OEM APIs, write warehouse objects, or deploy anywhere.
 
 The Overview layout follows the reference image at `/cursor/stores/bc-d9bce080-2152-4ba3-add9-38ca508e023c/media/in-119-dashboard-reference.png` (navy sidebar, KPI row, pipeline bars, status donut, SPEAR gauge, originator bars, OEM table, exception chips). Numbers in that image, including the single 125,000 fleet total, are illustration only and are not used. Residential accounts and commercial sites stay separate populations.
 
@@ -83,6 +83,20 @@ Backend tests cover KPI reconciliation, duplicate prevention, one account with m
 
 ## Mock versus live
 
-`SNOWFLAKE_ENABLED` defaults to false. The UI is labeled mock. Settings can probe a connection. A failed probe leaves the API on the mock snapshot. Files in `backend/app/sql/` are marked unverified and are not executed, even if a connection succeeds.
+`SNOWFLAKE_LIVE` defaults to unset. The UI is labeled Mock. With `SNOWFLAKE_LIVE=true` the API serves live Snowflake reads and does not mix `SYS-*` mock rows into those responses. Automatic refresh stays off unless `SNOWFLAKE_REFRESH_SECONDS` is set outside this app. Files in `backend/app/sql/` stay unverified and are not executed.
 
-Do not point this app at production Snowflake. Do not create Snowflake objects from this repo.
+Live preset windows end on 2026-11-28 inclusive. Last 24 hours is disabled. A missing fact row is missing telemetry. It is not stored as a zero rate, not proof a device is offline, and not a pipeline gap by itself.
+
+| Portfolio | Grain | Live status | Population | Upstream | Downstream |
+| --- | --- | --- | --- | --- | --- |
+| Sunnova | Installed Equipment - Monitor with a serial, parent In Service, financial account not deleted | Live | That monitor count. It does not change with the window. | `PRD_RPT.PDR.PRODUCTION_DAILY_SYS`, date-filtered, `interval_count > 0`, joined on meter serial | `CORE_PDR_SOLAR_PERFORMANCE_DAILY_ROLLING.actual_intervals_7day` only for 2026-11-22 through 2026-11-28, joined on the parent system asset id |
+| SunPower | Site (`SITE_KEY`) | Partially integrated | `SP.PUBLIC.DIMSITE_ENERGY_CONTRACT_MDS` rows with a site key. Status values were not classified. | Not Available. Nightvision ingest is not a per-site Snowflake object. | `SP.PUBLIC.FACTPRODMETRICS_DAILY`, date-filtered, non-null kWh. Not `actual_intervals_7day`. |
+| GoodLeap | Site (`SITE_ID`) | Partially integrated | `PUBLIC_SSM_GOODLEAP.PUBLIC_SYSTEM_DESIGN` | `PUBLIC_PRODUCTION_DATA`, date-filtered, non-null kWh | Not Available. The shared daily fact has no originator and is not used as identity. |
+| PosiGen | Tape PID | Partially integrated | `PUBLIC_POSIGEN_DATA_TAPE` | `PRODUCTION_DAILY_SYS` via `OEM_ID` = `DATA_SOURCE_SITE_METER.SITE_ID`, date-filtered | Not Available. `DATAMART_COMMON.FACT_ASSET_PRODUCTION_MONTHLY` is not in this catalog. |
+| Commercial | FLEET site | Not Available | Not queried | Not queried | Not queried. Database `FLEET` is not authorized for `SUNPOWER_ANALYST`. |
+
+Residential datalogger totals are Sunnova only. SunPower sites, GoodLeap sites, and PosiGen PIDs are selected with the originator filter and are not added into that total. Commercial is a population, not an originator. OEM for Sunnova comes from `DATA_SOURCE` via `DATA_SOURCE_SITE_METER`. No meter row is "No live meter row", not an OEM. SunPower has no OEM column on the fact, so OEM is Not Available.
+
+Other schemas the role can see (`PUBLIC_SSM_SUNNOVA`, `PUBLIC_SSM_AMPION`, `PUBLIC_SSM_SOLIGENT`, `POSIGEN_DATAWAREHOUSE`, `POSIGEN_SALESFORCE`, `POSIGEN_FLEET_MANAGEMENT`, and `DATAMART_COMMERCIAL_OM`) were not added. Distinct originator, portfolio, and OEM counts on those objects were not aggregated in this pass, and their telemetry joins were not validated. They are not shown as zero.
+
+Do not create Snowflake objects from this repo.

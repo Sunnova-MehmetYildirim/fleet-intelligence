@@ -32,6 +32,12 @@ Also unresolved, and not invented here:
 - A commercial ingest log with no row is `UNKNOWN`. `NO_DATA` is an observed absence.
 - Daylight’s `c_prod` OR-rules, the `FLEET_ANALYTICS` status tables, and `IS_CURRENTLY_COMMUNICATING` are not reused as health.
 - The monthly fund list, the Napoleon/Panther owner limit, and the SunPower asset-owner limit are not the fleet denominator unless you turn the matching setting on.
+- Live SunPower population is every `DIMSITE_ENERGY_CONTRACT_MDS` row with a `SITE_KEY`. `STATUS_INDICATOR` values were not classified, so the count is provisional.
+- Live GoodLeap downstream is Not Available. `FACT_ASSET_SOLAR_TELEMETRY_DAILY.ASSET_ID` is not a safe GoodLeap key.
+- Live PosiGen downstream is Not Available because `DATAMART_COMMON.FACT_ASSET_PRODUCTION_MONTHLY` was not in the catalog. The upstream join `OEM_ID` = `DATA_SOURCE_SITE_METER.SITE_ID` is the documented meter map. A miss is unmapped, not offline.
+- Commercial telemetry in `FLEET.PUBLIC_COMMERCIAL_TELEMETRY` was not readable. `SUNPOWER_ANALYST` has no `USAGE` on database `FLEET`.
+- SolarEdge is a `PRD_RPT.PDR.DATA_SOURCE.NAME` on the Sunnova meter map. A low upstream rate means fewer meters had `interval_count > 0` in `PRODUCTION_DAILY_SYS` for the SQL window. That is missing upstream evidence. It does not confirm an offline device, an API outage, or a mapping defect. Those causes were not separated, because this pass did not run a new SolarEdge aggregate.
+- Master-data columns that exist but were not counted: `V_FIN_SERV_FINANCIAL_ACCOUNT_C.ORIGINATOR_FORMULA_C`, `PORTFOLIO_C`, `ASSET_PORTFOLIO_C`, and `DIMSPEAR_PVCONFIG_RESIDENTIAL.PORTFOLIO`. Schemas seen and not joined: `PUBLIC_SSM_SUNNOVA`, `PUBLIC_SSM_AMPION`, `PUBLIC_SSM_SOLIGENT`, `PUBLIC_SSM_LAUNCH`, `DATAMART_COMMERCIAL_OM`, plus databases `POSIGEN_DATAWAREHOUSE`, `POSIGEN_SALESFORCE`, and `POSIGEN_FLEET_MANAGEMENT`. Decision: defer. No validated telemetry identity.
 - Closed accounts with an `In Service` asset stay in the default denominator. Requiring `Open` is a setting because that question is open.
 - One older PosiGen PID does not inherit the latest PID’s kWh.
 

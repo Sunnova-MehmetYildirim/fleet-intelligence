@@ -578,14 +578,11 @@ def _unavailable_preset(filters: dict) -> dict | None:
         return _empty(
             int(filters.get("page") or 1),
             int(filters.get("page_size") or 25),
-            "Not Available. Commercial sites were not queried.",
+            "Not Available. Commercial sites were not queried. Database FLEET is not authorized for SUNPOWER_ANALYST.",
         )
     if filters.get("preset") == "24h":
         return _empty(int(filters.get("page") or 1), int(filters.get("page_size") or 25), LIVE_DETAIL_NOTE)
     if filters.get("fund"):
-        return _empty(int(filters.get("page") or 1), int(filters.get("page_size") or 25))
-    originator = filters.get("originator")
-    if originator and originator != "Sunnova":
         return _empty(int(filters.get("page") or 1), int(filters.get("page_size") or 25))
     return None
 
@@ -680,7 +677,18 @@ def _execute_page(filters: dict, export: bool) -> tuple[list[dict], int, int, in
     return result
 
 
+def _book_name(filters: dict) -> str | None:
+    originator = (filters.get("originator") or "").strip()
+    if originator and originator != "Sunnova":
+        return originator
+    return None
+
+
 def fetch_monitor_page(**filters) -> dict:
+    book = _book_name(filters)
+    if book:
+        from app.live_dispatch import fetch_book_page
+        return fetch_book_page(book, filters)
     skipped = _unavailable_preset(filters)
     if skipped is not None:
         return skipped
@@ -699,6 +707,10 @@ def fetch_monitor_page(**filters) -> dict:
 
 
 def fetch_monitor_export(**filters) -> list[dict]:
+    book = _book_name(filters)
+    if book:
+        from app.live_dispatch import fetch_book_export
+        return fetch_book_export(book, filters)
     skipped = _unavailable_preset(filters)
     if skipped is not None and skipped.get("detail_message"):
         raise RuntimeError(LIVE_DETAIL_NOTE)

@@ -135,7 +135,7 @@ export function FleetTelemetryDetails({
         <div className="flex h-8 w-1/2 min-w-[14rem] max-w-[50%] items-stretch overflow-hidden rounded-md border border-[var(--line)] bg-white focus-within:border-[var(--green)] dark:bg-[var(--card)]">
           <input
             value={text}
-            placeholder="Search telemetry records..."
+            placeholder="Search system id, serial, account, OEM, originator"
             aria-label="Search telemetry records"
             onChange={(event) => setText(event.target.value)}
             onKeyDown={(event) => {
