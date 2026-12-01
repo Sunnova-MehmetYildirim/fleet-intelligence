@@ -619,8 +619,6 @@ def _execute_page(filters: dict, export: bool) -> tuple[list[dict], int, int, in
     skipped = _unavailable_preset(filters)
     if skipped is not None:
         return skipped["rows"], skipped["total"], skipped["unfiltered_total"], skipped["page_size"]
-    if os.getenv("PYTEST_CURRENT_TEST"):
-        raise RuntimeError("Snowflake detail query is not run under pytest.")
     args = _query_args(filters)
     built = build_live_detail_sql(
         start=args["start"],
@@ -644,6 +642,8 @@ def _execute_page(filters: dict, export: bool) -> tuple[list[dict], int, int, in
     cached = _recall_detail(cache_key)
     if cached is not None:
         return cached
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        raise RuntimeError("Snowflake detail query is not run under pytest.")
     connection = connect_or_raise()
     cursor = None
     try:

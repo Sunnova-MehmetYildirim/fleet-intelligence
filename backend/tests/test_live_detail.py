@@ -92,6 +92,41 @@ def test_downstream_unavailable_is_not_zero():
     assert classify_status(True, 4, True)[0] == "REPORTING"
 
 
+def test_cached_detail_for_the_same_window_does_not_connect(monkeypatch):
+    from app.live_detail import _execute_page, _query_args, _remember_detail, build_live_detail_sql, clear_live_detail_cache
+
+    def explode():
+        raise AssertionError("connect")
+
+    monkeypatch.setattr("app.live_detail.connect_or_raise", explode)
+    filters = {"window_days": 7, "page": 1, "page_size": 25, "sort": "system_id", "sort_dir": "asc"}
+    args = _query_args(filters)
+    built = build_live_detail_sql(
+        start=args["start"],
+        end=args["end"],
+        downstream=args["downstream"],
+        q=None,
+        reporting_status=None,
+        oem=None,
+        financial_account=None,
+        finance_type=None,
+        sort="system_id",
+        sort_dir="asc",
+        limit=args["size"],
+        offset=0,
+        exceptions_only=False,
+        pipeline_gap_only=False,
+        exact_id=None,
+    )
+    _remember_detail((False, built["page_sql"]), ([{"system_id": "a0P-parent"}], 1, 9, 25))
+    try:
+        rows, filtered, unfiltered, size = _execute_page(filters, export=False)
+    finally:
+        clear_live_detail_cache()
+    assert rows == [{"system_id": "a0P-parent"}]
+    assert (filtered, unfiltered, size) == (1, 9, 25)
+
+
 def test_live_systems_search_returns_one_page_and_no_synthetic_ids():
     client = TestClient(app)
 
