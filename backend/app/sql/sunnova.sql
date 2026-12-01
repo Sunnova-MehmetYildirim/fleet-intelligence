@@ -1,0 +1,23 @@
+-- UNVERIFIED — NOT EXECUTED
+-- Proposed shape check from the IN-119 source inventory (2026-11-27).
+-- Fleet Intelligence does not run this file. Do not scan full history
+-- from an interactive warehouse. Do not treat this as a reviewed query.
+
+-- Last metered day versus last any-charge day on the PDR share.
+-- SELECT sfid,
+--        MAX(production_date) AS last_any_charge_date,
+--        MAX(CASE WHEN charge_type = 'R' THEN production_date END) AS last_r_date,
+--        MAX(CASE WHEN charge_type = 'E' THEN production_date END) AS last_e_date
+-- FROM PRD_RPT.PDR.BILLING_SUPER_TABLE
+-- WHERE _fivetran_deleted = FALSE
+-- GROUP BY sfid;
+
+-- Objects named for this book, not selected here:
+--   SUNPOWER_DATAWAREHOUSE.DATAMART_COMMON.DIM_FINANCIAL_ACCOUNT
+--   SUNPOWER_DATAWAREHOUSE.PUBLIC_SSM_SALESFORCE.V_ASSET
+--   SUNPOWER_DATAWAREHOUSE.PUBLIC_SSM_SALESFORCE.V_FIN_SERV_FINANCIAL_ACCOUNT_C
+--   PRD_RPT.PDR.DATA_SOURCE_SITE_METER
+--   PRD_RPT.PDR.DATA_SOURCE
+--   PRD_RPT.PDR.PRODUCTION_DAILY_SYS
+--   PRD_RPT.PDR.BILLING_SUPER_TABLE
+--   SUNPOWER_DATAWAREHOUSE.PUBLIC_SSM_PDR.CORE_PDR_SOLAR_PERFORMANCE_DAILY_ROLLING

@@ -1,0 +1,8 @@
+fastapi==0.115.6
+uvicorn==0.34.0
+pydantic==2.10.6
+httpx==0.28.1
+pytest==8.3.4
+PyJWT==2.15.1
+snowflake-connector-python==3.13.2
+keyring>=23.1.0,<26.0.0

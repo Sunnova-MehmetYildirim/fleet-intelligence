@@ -1,0 +1,15 @@
+-- UNVERIFIED — NOT EXECUTED
+-- Proposed shape check from the IN-119 source inventory (2026-11-27).
+-- Fleet Intelligence does not run this file.
+-- A full scan of FACT_SITE_TELEMETRY_15MIN is an ELT-warehouse job, not an
+-- interactive dashboard query. Do not run it from this app.
+
+-- Objects named for this book, not selected here:
+--   FLEET.PUBLIC_COMMERCIAL_TELEMETRY.DIM_SITE
+--   FLEET.STG_COMMERCIAL_TELEMETRY.DIM_SITE_DATASOURCE
+--   FLEET.PUBLIC_COMMERCIAL_TELEMETRY.FACT_SITE_TELEMETRY_15MIN
+--   FLEET.PUBLIC_COMMERCIAL_TELEMETRY.REPORT_DATASOURCE_INGEST_RUN
+--   FLEET.PUBLIC_COMMERCIAL_TELEMETRY.REPORT_PIPELINE_FRESHNESS
+--   FLEET.PUBLIC_COMMERCIAL_TELEMETRY.REPORT_SITE_ENERGY_REGISTER_HEALTH
+-- PVS is a registered datasource. RAW_PVS is not a collected schema in the
+-- migration that was read. Do not treat a PVS row as telemetry.

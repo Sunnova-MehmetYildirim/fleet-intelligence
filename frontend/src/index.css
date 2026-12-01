@@ -1,0 +1,48 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light;
+  --bg: #f4f6f8;
+  --card: #ffffff;
+  --text: #0e1a2b;
+  --muted: #5c6b7c;
+  --line: #e6e9ef;
+  --green: #0e8a4b;
+  --green-soft: #e7f6ee;
+  --teal: #0f766e;
+  --amber: #b7791f;
+}
+
+.dark {
+  color-scheme: dark;
+  --bg: #0d141d;
+  --card: #15202b;
+  --text: #e7eef6;
+  --muted: #9aabba;
+  --line: #243140;
+  --green: #3dbe7a;
+  --green-soft: #123524;
+  --teal: #5eead4;
+  --amber: #f5c16c;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  font-size: 15px;
+  line-height: 1.35;
+}
+
+* {
+  box-sizing: border-box;
+}

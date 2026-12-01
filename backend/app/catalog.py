@@ -1,0 +1,680 @@
+"""Deterministic synthetic catalogs.
+
+Side tables are the inputs the adapters left-join onto an expected population.
+Nothing here is a live extract. Placeholder names are marked verified=False
+when the discovery notes do not list that value.
+
+The decoy daily-fact row is intentionally not read by any adapter. It exists
+so tests can show that joining on ASSET_ID alone collides Sunnova account
+names with GoodLeap site ids.
+"""
+
+from __future__ import annotations
+
+# Dangerous published-fact alias. Sunnova PDR branch stores the financial
+# account name in FACT_ASSET_SOLAR_TELEMETRY_DAILY.ASSET_ID. GoodLeap stores
+# SITE_ID in the same column. These two mock rows share the string on purpose.
+COLLISION_ASSET_ALIAS = "A-10001"
+COLLISION_CONTRACT = "4452190"
+COLLISION_SFDC_ID = "001MOCKSN00000001A"
+
+# Not read by adapters. actual_energy_kwh 999 would poison both books
+# if the daily fact were used as a universal identity.
+DECOY_DAILY_FACT_ROWS = [
+    {
+        "asset_id": COLLISION_ASSET_ALIAS,
+        "as_of_date": "2026-11-26",
+        "actual_energy_kwh": 999.0,
+        "note": (
+            "FACT_ASSET_SOLAR_TELEMETRY_DAILY has no originator column. "
+            "ASSET_ID is a financial-account name on the PDR branch and a "
+            "GoodLeap SITE_ID on the GoodLeap branch."
+        ),
+    }
+]
+
+# Lease numbers that exist on the SPEAR config table. Only the Sunnova and
+# SunPower adapters are allowed to read this. GoodLeap and PosiGen numbers
+# sit in the same space; a bare contract join is the documented collision.
+SPEAR_CONFIG_LEASES = {
+    "SN-10001": "SPEAR-SK-SN-1",
+    "SN-10004": "SPEAR-SK-SN-4",
+    "SN-10005": "SPEAR-SK-SN-5",
+    "SN-10006": "SPEAR-SK-SN-6",
+    "SN-10007": "SPEAR-SK-SN-7",
+    "SN-10008": "SPEAR-SK-SN-8",
+    "SN-10009": "SPEAR-SK-SN-9",
+    "SN-10010": "SPEAR-SK-SN-10",
+    "SN-10012": "SPEAR-SK-SN-12",
+    "SN-10014": "SPEAR-SK-SN-14",
+    "SN-10016": "SPEAR-SK-SN-16",
+    "SN-10017": "SPEAR-SK-SN-17",
+    "SN-10018": "SPEAR-SK-SN-18",
+    "SP-10002": "SPEAR-SK-SP-2",
+    "SP-10003": "SPEAR-SK-SP-3",
+    "SP-10004": "SPEAR-SK-SP-4",
+    "SP-10007": "SPEAR-SK-SP-7",
+    "SP-10009": "SPEAR-SK-SP-9",
+    "SP-10011": "SPEAR-SK-SP-11",
+    "SP-10012": "SPEAR-SK-SP-12",
+    COLLISION_CONTRACT: "SPEAR-SK-COLLISION",
+}
+# Configured, but no FACTSIMULATEDENERGY row in the last 30 days.
+SPEAR_CONFIGURED_NOT_SIMULATING = {"SN-10014"}
+
+# charge types documented on the monthly model: R metered, E estimate,
+# O overwrite, A adjustment. VALUE is nullable on billing.
+SUNNOVA_BILLING_ROWS = [
+    # meter day, charge, value, updated (ingestion). production_date is the measurement.
+    {"legacy_system_id": "SFID-SN-001", "production_date": "2026-11-26", "charge_type": "R", "value": 12.5, "updated": "2026-11-26"},
+    {"legacy_system_id": "SFID-SN-006", "production_date": "2026-11-22", "charge_type": "R", "value": None, "updated": "2026-11-22"},
+    {"legacy_system_id": "SFID-SN-007", "production_date": "2026-10-01", "charge_type": "R", "value": 8.0, "updated": "2026-11-26"},
+    {"legacy_system_id": "SFID-SN-011", "production_date": "2026-11-20", "charge_type": "E", "value": 5.0, "updated": "2026-11-20"},
+]
+
+# PRODUCTION_DAILY_SYS.VALUE is NOT NULL. Unique (data_source_id, serial, day).
+SUNNOVA_DAILY_ROWS = [
+    {"data_source_id": 1, "meter_serial": "M-SN-001", "production_date": "2026-11-26", "value": 12.5, "updated": "2026-11-26"},
+    {"data_source_id": 11, "meter_serial": "M-SN-004", "production_date": "2026-11-20", "value": 4.0, "updated": "2026-11-21"},
+    {"data_source_id": 10, "meter_serial": "M-SN-005", "production_date": "2026-11-25", "value": 0.0, "updated": "2026-11-25"},
+    {"data_source_id": 13, "meter_serial": "M-SN-007", "production_date": "2026-10-01", "value": 8.0, "updated": "2026-11-26"},
+    {"data_source_id": 2, "meter_serial": "M-SN-008", "production_date": "2026-11-18", "value": 6.0, "updated": "2026-11-19"},
+    {"data_source_id": 1, "meter_serial": "M-SN-012", "production_date": "2026-11-21", "value": 9.0, "updated": "2026-11-21"},
+    {"data_source_id": 1, "meter_serial": "M-SN-014", "production_date": "2026-11-19", "value": 11.0, "updated": "2026-11-19"},
+    {"data_source_id": 6, "meter_serial": "M-SN-016", "production_date": "2026-11-24", "value": -3.2, "updated": "2026-11-24"},
+    {"data_source_id": 1, "meter_serial": "SHARED-1", "production_date": "2026-11-22", "value": 10.0, "updated": "2026-11-22"},
+    {"data_source_id": 6, "meter_serial": "SHARED-1", "production_date": "2026-11-22", "value": 0.0, "updated": "2026-11-22"},
+]
+
+# Rolling fact joined on Salesforce asset id, never on the account name.
+# decoy_as_of_date stands in for CORE_PDR AS_OF_DATE, which advances without
+# a positive R read. It is not the measurement clock.
+SUNNOVA_ROLLING_ROWS = [
+    {"asset_id": "AST-SN-001", "present": True, "decoy_as_of_date": "2026-11-26"},
+    {"asset_id": "AST-SN-005", "present": True, "decoy_as_of_date": "2026-11-25"},
+    {"asset_id": "AST-SN-006", "present": True, "decoy_as_of_date": "2026-11-22"},
+    {"asset_id": "AST-SN-007", "present": True, "decoy_as_of_date": "2026-11-26"},
+    {"asset_id": "AST-SN-008", "present": True, "decoy_as_of_date": "2026-11-26"},
+    {"asset_id": "AST-SN-009", "present": True, "decoy_as_of_date": "2026-11-26"},
+    {"asset_id": "AST-SN-010", "present": True, "decoy_as_of_date": "2026-11-26"},
+    {"asset_id": "AST-SN-012", "present": True, "decoy_as_of_date": "2026-11-21"},
+    {"asset_id": "AST-SN-014", "present": True, "decoy_as_of_date": "2026-11-19"},
+    {"asset_id": "AST-SN-016", "present": True, "decoy_as_of_date": "2026-11-24"},
+    {"asset_id": "AST-SN-017", "present": True, "decoy_as_of_date": "2026-11-22"},
+    {"asset_id": "AST-SN-018", "present": True, "decoy_as_of_date": "2026-11-22"},
+]
+
+# share_observation unknown: the share read is not observable for this system.
+# Absence is not invented from a missing mock row.
+SUNNOVA_SYSTEMS = [
+    dict(system_id="SYS-SN-001", financial_account_id="FA-SN-001", sfdc_financial_account_id=COLLISION_SFDC_ID,
+         contract_number="SN-10001", asset_id="AST-SN-001", account_name=COLLISION_ASSET_ALIAS,
+         finance_type="Lease", finance_type_verified=True, fund="TEP 8-A", fund_verified=True,
+         asset_status="In Service", account_status="Open", oem_name="Enphase", oem_verified=True,
+         data_source_id=1, meter_serial="M-SN-001", legacy_system_id="SFID-SN-001", asset_owner="Synthetic Owner A"),
+    dict(system_id="SYS-SN-002", financial_account_id="FA-SN-001", sfdc_financial_account_id=COLLISION_SFDC_ID,
+         contract_number="SN-10001", asset_id="AST-SN-002", account_name=COLLISION_ASSET_ALIAS,
+         finance_type="Lease", finance_type_verified=True, fund="TEP 8-A", fund_verified=True,
+         asset_status="In Service", account_status="Open", oem_name="SolarEdge", oem_verified=True,
+         data_source_id=6, meter_serial="M-SN-002", legacy_system_id="SFID-SN-002", asset_owner="Synthetic Owner A"),
+    dict(system_id="SYS-SN-003", financial_account_id="FA-SN-001", sfdc_financial_account_id=COLLISION_SFDC_ID,
+         contract_number="SN-10001", asset_id="AST-SN-003", account_name=COLLISION_ASSET_ALIAS,
+         finance_type="Lease", finance_type_verified=True, fund="TEP 8-A", fund_verified=True,
+         asset_status="In Service", account_status="Open", oem_name=None, oem_verified=False,
+         data_source_id=None, meter_serial=None, legacy_system_id="SFID-SN-003", asset_owner="Synthetic Owner A",
+         notes=("No installed monitor. The rolling model collapses null serials; this row is kept.",)),
+    dict(system_id="SYS-SN-004", financial_account_id="FA-SN-004", sfdc_financial_account_id="001MOCKSN00000004A",
+         contract_number="SN-10004", asset_id="AST-SN-004", account_name="FA-NAME-SN-004",
+         finance_type="PPA", finance_type_verified=False, fund="TEP 8-B", fund_verified=True,
+         asset_status="In Service", account_status="Open", oem_name="Tesla", oem_verified=True,
+         data_source_id=11, meter_serial="M-SN-004", legacy_system_id="SFID-SN-004", asset_owner="Synthetic Owner B",
+         notes=("data_source_id 11 is Tesla. The historical label Vision Metering is not used.",)),
+    dict(system_id="SYS-SN-005", financial_account_id="FA-SN-005", sfdc_financial_account_id="001MOCKSN00000005A",
+         contract_number="SN-10005", asset_id="AST-SN-005", account_name="FA-NAME-SN-005",
+         finance_type="Loan", finance_type_verified=False, fund="SAP IV", fund_verified=True,
+         asset_status="In Service", account_status="Open", oem_name="Generac", oem_verified=True,
+         data_source_id=10, meter_serial="M-SN-005", legacy_system_id="SFID-SN-005", asset_owner="Synthetic Owner C"),
+    dict(system_id="SYS-SN-006", financial_account_id="FA-SN-006", sfdc_financial_account_id="001MOCKSN00000006A",
+         contract_number="SN-10006", asset_id="AST-SN-006", account_name="FA-NAME-SN-006",
+         finance_type="Lease", finance_type_verified=True, fund="TEP 8-D", fund_verified=True,
+         asset_status="In Service", account_status="Open", oem_name="SolarEdge SunStreet", oem_verified=True,
+         data_source_id=12, meter_serial="M-SN-006", legacy_system_id="SFID-SN-006", asset_owner="Synthetic Owner D",
+         notes=("No PRODUCTION_DAILY_SYS row. Billing R VALUE is null. Null is not zero and not missing.",)),
+    dict(system_id="SYS-SN-007", financial_account_id="FA-SN-007", sfdc_financial_account_id="001MOCKSN00000007A",
+         contract_number="SN-10007", asset_id="AST-SN-007", account_name="FA-NAME-SN-007",
+         finance_type="Lease", finance_type_verified=True, fund="TEP 8-E", fund_verified=True,
+         asset_status="In Service", account_status="Open", oem_name="Enphase SunStreet", oem_verified=True,
+         data_source_id=13, meter_serial="M-SN-007", legacy_system_id="SFID-SN-007", asset_owner="Synthetic Owner E",
+         notes=("Measurement day is 2026-10-01. The rolling AS_OF_DATE stand-in is 2026-11-26 and is not used.",)),
+    dict(system_id="SYS-SN-008", financial_account_id="FA-SN-008", sfdc_financial_account_id="001MOCKSN00000008A",
+         contract_number="SN-10008", asset_id="AST-SN-008", account_name="FA-NAME-SN-008",
+         finance_type="Lease", finance_type_verified=True, fund="SYNTHETIC-FUND-NOT-IN-MONTHLY-LIST", fund_verified=False,
+         asset_status="In Service", account_status="Open", oem_name="Locus", oem_verified=True,
+         data_source_id=2, meter_serial="M-SN-008", legacy_system_id="SFID-SN-008", asset_owner="Synthetic Owner F",
+         notes=("Monthly fund fact only keeps a named TEP 8 / SAP IV list. This fleet denominator does not.",)),
+    dict(system_id="SYS-SN-009", financial_account_id="FA-SN-009", sfdc_financial_account_id="001MOCKSN00000009A",
+         contract_number="SN-10009", asset_id="AST-SN-009", account_name="FA-NAME-SN-009",
+         finance_type="Lease", finance_type_verified=True, fund="TEP 8-F", fund_verified=True,
+         asset_status="In Service", account_status="Open", oem_name="Itron", oem_verified=True,
+         data_source_id=5, meter_serial="M-SN-009", legacy_system_id="SFID-SN-009", asset_owner="Synthetic Owner G",
+         notes=("Rolling fact row exists. Share has no daily and no R read. Downstream without upstream.",)),
+    dict(system_id="SYS-SN-010", financial_account_id="FA-SN-010", sfdc_financial_account_id="001MOCKSN00000010A",
+         contract_number="SN-10010", asset_id="AST-SN-010", account_name="FA-NAME-SN-010",
+         finance_type="Lease", finance_type_verified=True, fund="TEP 8-G", fund_verified=True,
+         asset_status="In Service", account_status="Open", oem_name="Tesla RGM", oem_verified=True,
+         data_source_id=15, meter_serial="M-SN-010", legacy_system_id="SFID-SN-010", asset_owner="Synthetic Owner H",
+         share_observation="unknown",
+         notes=("Share read is UNKNOWN, not absent. A later Snowflake row must not be scored as a drop across an unknown hop.",)),
+    dict(system_id="SYS-SN-011", financial_account_id="FA-SN-011", sfdc_financial_account_id="001MOCKSN00000011A",
+         contract_number="SN-10011", asset_id="AST-SN-011", account_name="FA-NAME-SN-011",
+         finance_type="Lease", finance_type_verified=True, fund="TEP 8-I", fund_verified=True,
+         asset_status="In Service", account_status="Open", oem_name="Solar-Log", oem_verified=True,
+         data_source_id=3, meter_serial="M-SN-011", legacy_system_id="SFID-SN-011", asset_owner="Synthetic Owner I",
+         notes=("Only charge type E. Estimates are not metered production.",)),
+    dict(system_id="SYS-SN-012", financial_account_id="FA-SN-012", sfdc_financial_account_id="001MOCKSN00000012A",
+         contract_number="SN-10012", asset_id="AST-SN-012", account_name="FA-NAME-SN-012",
+         finance_type="Lease", finance_type_verified=True, fund="TEP 8-A", fund_verified=True,
+         asset_status="In Service", account_status="Closed", oem_name="Enphase", oem_verified=True,
+         data_source_id=1, meter_serial="M-SN-012", legacy_system_id="SFID-SN-012", asset_owner="Synthetic Owner J",
+         notes=("Account FIN_SERV_STATUS_C stand-in is Closed. Asset status is In Service. Default denominator keeps it.",)),
+    dict(system_id="SYS-SN-013", financial_account_id="FA-SN-013", sfdc_financial_account_id="001MOCKSN00000013A",
+         contract_number="SN-10013", asset_id="AST-SN-013", account_name="FA-NAME-SN-013",
+         finance_type="Lease", finance_type_verified=True, fund="TEP 8-A", fund_verified=True,
+         asset_status="Retired", account_status="Closed", oem_name="Enphase", oem_verified=True,
+         data_source_id=1, meter_serial="M-SN-013", legacy_system_id="SFID-SN-013", asset_owner="Synthetic Owner K",
+         notes=("Retired asset. Outside the provisional In Service denominator. Still listed when exclusions are shown.",)),
+    dict(system_id="SYS-SN-014", financial_account_id="FA-SN-014", sfdc_financial_account_id="001MOCKSN00000014A",
+         contract_number="SN-10014", asset_id="AST-SN-014", account_name="FA-NAME-SN-014",
+         finance_type="Lease", finance_type_verified=True, fund="TEP 8-B", fund_verified=True,
+         asset_status="In Service", account_status="Open", oem_name="Enphase", oem_verified=True,
+         data_source_id=1, meter_serial="M-SN-014", legacy_system_id="SFID-SN-014", asset_owner="Synthetic Owner L",
+         notes=("SPEAR config present, simulation absent. This is not a telemetry gap. Failure code 15 is not a column on this row.",)),
+    dict(system_id="SYS-SN-016", financial_account_id="FA-SN-016", sfdc_financial_account_id="001MOCKSN00000016A",
+         contract_number="SN-10016", asset_id="AST-SN-016", account_name="FA-NAME-SN-016",
+         finance_type="Lease", finance_type_verified=True, fund="SAP IV", fund_verified=True,
+         asset_status="In Service", account_status="Open", oem_name="SolarEdge", oem_verified=True,
+         data_source_id=6, meter_serial="M-SN-016", legacy_system_id="SFID-SN-016", asset_owner="Synthetic Owner M",
+         notes=("Negative kWh. The provisional rule only calls positive kWh reporting. Not classified as zero.",)),
+    dict(system_id="SYS-SN-017", financial_account_id="FA-SN-017", sfdc_financial_account_id="001MOCKSN00000017A",
+         contract_number="SN-10017", asset_id="AST-SN-017", account_name="FA-NAME-SN-017",
+         finance_type="Lease", finance_type_verified=True, fund="TEP 8-D", fund_verified=True,
+         asset_status="In Service", account_status="Open", oem_name="Enphase", oem_verified=True,
+         data_source_id=1, meter_serial="SHARED-1", legacy_system_id="SFID-SN-017", asset_owner="Synthetic Owner N",
+         notes=("Same meter serial as SYS-SN-018 on a different data_source_id. Serial alone is not a key.",)),
+    dict(system_id="SYS-SN-018", financial_account_id="FA-SN-018", sfdc_financial_account_id="001MOCKSN00000018A",
+         contract_number="SN-10018", asset_id="AST-SN-018", account_name="FA-NAME-SN-018",
+         finance_type="Lease", finance_type_verified=True, fund="TEP 8-E", fund_verified=True,
+         asset_status="In Service", account_status="Open", oem_name="SolarEdge", oem_verified=True,
+         data_source_id=6, meter_serial="SHARED-1", legacy_system_id="SFID-SN-018", asset_owner="Synthetic Owner O"),
+]
+
+# SunPower measurement is SP.PUBLIC.FACTPRODMETRICS_DAILY. Pre-warehouse
+# Nightvision ingest is not a per-system Snowflake object in the inventory.
+SUNPOWER_FACT_ROWS = [
+    {"system_id": "SYS-SP-001", "site_key": "SK-SP-001", "production_date": "2026-11-20", "kwh": 20.0, "ingested": "2026-11-21"},
+    {"system_id": "SYS-SP-002", "site_key": "SK-SP-002", "production_date": "2026-11-18", "kwh": 0.0, "ingested": "2026-11-19"},
+    {"system_id": "SYS-SP-003", "site_key": "SK-SP-003", "production_date": "2026-11-15", "kwh": None, "ingested": "2026-11-16"},
+    {"system_id": "SYS-SP-004", "site_key": "SK-SP-004", "production_date": "2026-06-01", "kwh": 5.0, "ingested": "2026-06-02"},
+    {"system_id": "SYS-SP-006", "site_key": None, "production_date": "2026-11-12", "kwh": 3.0, "ingested": "2026-11-13", "orphan": True},
+    {"system_id": "SYS-SP-007", "site_key": "SK-SP-007", "production_date": "2026-11-23", "kwh": 14.0, "ingested": "2026-11-23"},
+    {"system_id": "SYS-SP-009", "site_key": "SK-SP-009", "production_date": "2026-11-22", "kwh": 8.0, "ingested": "2026-11-22"},
+    {"system_id": "SYS-SP-010", "site_key": "SK-SP-010", "production_date": "2026-11-21", "kwh": 7.0, "ingested": "2026-11-21"},
+    {"system_id": "SYS-SP-011", "site_key": "SK-SP-011", "production_date": "2026-11-25", "kwh": 6.0, "ingested": "2026-08-01"},
+    {"system_id": "SYS-SP-012", "site_key": "SK-SP-012", "production_date": "2026-11-20", "kwh": 4.0, "ingested": "2026-11-20"},
+]
+
+SUNPOWER_SYSTEMS = [
+    dict(system_id="SYS-SP-001", financial_account_id="FA-SP-001", sfdc_financial_account_id="001MOCKSP00000001A",
+         contract_number=COLLISION_CONTRACT, asset_id="AST-SP-001", account_name="FA-NAME-SP-001",
+         finance_type="LEASE", finance_type_verified=True, fund="TEP 8-E", fund_verified=True,
+         asset_status="In Service", account_status="Open", site_key="SK-SP-001",
+         asset_owner="SunStrong Capital Holdings, LLC"),
+    dict(system_id="SYS-SP-002", financial_account_id="FA-SP-002", sfdc_financial_account_id="001MOCKSP00000002A",
+         contract_number="SP-10002", asset_id="AST-SP-002", account_name="FA-NAME-SP-002",
+         finance_type="LEASE", finance_type_verified=True, fund="TEP 8-F", fund_verified=True,
+         asset_status="In Service", account_status="Open", site_key="SK-SP-002",
+         asset_owner="SunStrong Capital Holdings, LLC"),
+    dict(system_id="SYS-SP-003", financial_account_id="FA-SP-003", sfdc_financial_account_id="001MOCKSP00000003A",
+         contract_number="SP-10003", asset_id="AST-SP-003", account_name="FA-NAME-SP-003",
+         finance_type="LEASE", finance_type_verified=True, fund="TEP 8-F", fund_verified=True,
+         asset_status="In Service", account_status="Open", site_key="SK-SP-003",
+         asset_owner="SunStrong Capital Holdings, LLC"),
+    dict(system_id="SYS-SP-004", financial_account_id="FA-SP-004", sfdc_financial_account_id="001MOCKSP00000004A",
+         contract_number="SP-10004", asset_id="AST-SP-004", account_name="FA-NAME-SP-004",
+         finance_type="LEASE", finance_type_verified=True, fund="TEP 8-E", fund_verified=True,
+         asset_status="In Service", account_status="Open", site_key="SK-SP-004",
+         asset_owner="SunStrong Capital Holdings, LLC"),
+    dict(system_id="SYS-SP-005", financial_account_id="FA-SP-005", sfdc_financial_account_id="001MOCKSP00000005A",
+         contract_number="SP-10005", asset_id="AST-SP-005", account_name="FA-NAME-SP-005",
+         finance_type="LEASE", finance_type_verified=True, fund="TEP 8-E", fund_verified=True,
+         asset_status="In Service", account_status="Open", site_key=None,
+         asset_owner="SunStrong Capital Holdings, LLC",
+         notes=("No V_LOCATION.SITE_KEY_C and no contract-to-site map on this row.",)),
+    dict(system_id="SYS-SP-006", financial_account_id="FA-SP-006", sfdc_financial_account_id="001MOCKSP00000006A",
+         contract_number="SP-10006", asset_id="AST-SP-006", account_name="FA-NAME-SP-006",
+         finance_type="LEASE", finance_type_verified=True, fund="TEP 8-F", fund_verified=True,
+         asset_status="In Service", account_status="Open", site_key=None,
+         asset_owner="SunStrong Capital Holdings, LLC",
+         notes=("Fact row exists without a site key. Kept as a downstream-without-map discrepancy.",)),
+    dict(system_id="SYS-SP-007", financial_account_id="FA-SP-007", sfdc_financial_account_id="001MOCKSP00000007A",
+         contract_number="SP-10007", asset_id="AST-SP-007", account_name="FA-NAME-SP-007",
+         finance_type="LEASE", finance_type_verified=True, fund="TEP 8-E", fund_verified=True,
+         asset_status="In Service", account_status="Open", site_key="SK-SP-007",
+         asset_owner="SunStrong Capital Holdings, LLC"),
+    dict(system_id="SYS-SP-008", financial_account_id="FA-SP-007", sfdc_financial_account_id="001MOCKSP00000007A",
+         contract_number="SP-10007", asset_id="AST-SP-008", account_name="FA-NAME-SP-007",
+         finance_type="LEASE", finance_type_verified=True, fund="TEP 8-E", fund_verified=True,
+         asset_status="In Service", account_status="Open", site_key="SK-SP-008",
+         asset_owner="SunStrong Capital Holdings, LLC",
+         notes=("Second root asset on FA-SP-007. One account is not one system.",)),
+    dict(system_id="SYS-SP-009", financial_account_id="FA-SP-009", sfdc_financial_account_id="001MOCKSP00000009A",
+         contract_number="SP-10009", asset_id="AST-SP-009", account_name="FA-NAME-SP-009",
+         finance_type="Lease", finance_type_verified=True, fund="TEP 8-F", fund_verified=True,
+         asset_status="In Service", account_status="Open", site_key="SK-SP-009",
+         asset_owner="SYNTHETIC-OTHER-OWNER",
+         notes=("Title-case Lease is the Sunnova casing. This SunPower row keeps it so the filter stays case-sensitive. Owner is outside SunStrong Capital Holdings.",)),
+    dict(system_id="SYS-SP-010", financial_account_id="FA-SP-010", sfdc_financial_account_id="001MOCKSP00000010A",
+         contract_number="SP-10010", asset_id="AST-SP-010", account_name="FA-NAME-SP-010",
+         finance_type="LEASE", finance_type_verified=True, fund="TEP 8-E", fund_verified=True,
+         asset_status="In Service", account_status="Open", site_key="SK-SP-010",
+         asset_owner="SunStrong Capital Holdings, LLC",
+         notes=("Telemetry is reporting. SPEAR config is absent. SPEAR is not the telemetry funnel.",)),
+    dict(system_id="SYS-SP-011", financial_account_id="FA-SP-011", sfdc_financial_account_id="001MOCKSP00000011A",
+         contract_number="SP-10011", asset_id="AST-SP-011", account_name="FA-NAME-SP-011",
+         finance_type="LEASE", finance_type_verified=True, fund="TEP 8-F", fund_verified=True,
+         asset_status="In Service", account_status="Open", site_key="SK-SP-011",
+         asset_owner="SunStrong Capital Holdings, LLC",
+         notes=("Measurement day is 2026-11-25. Ingestion stand-in is 2026-08-01. The clocks are not the same field.",)),
+    dict(system_id="SYS-SP-012", financial_account_id="FA-SP-012", sfdc_financial_account_id="001MOCKSP00000012A",
+         contract_number="SP-10012", asset_id="AST-SP-012", account_name="FA-NAME-SP-012",
+         finance_type="LEASE", finance_type_verified=True, fund="TEP 8-E", fund_verified=True,
+         asset_status="Retired", account_status="Closed", site_key="SK-SP-012",
+         asset_owner="SunStrong Capital Holdings, LLC"),
+]
+
+# GoodLeap file feed. ENERGY_PRODUCED_KWH can be null. UPDATE timestamp is load time.
+GOODLEAP_FILE_ROWS = [
+    {"site_id": "GL-SITE-001", "production_date": "2026-11-22", "kwh": 15.0, "ingested": "2026-11-23", "manufacturer": "Enphase"},
+    {"site_id": "GL-SITE-002", "production_date": "2026-11-21", "kwh": None, "ingested": "2026-11-27", "manufacturer": "Tesla"},
+    {"site_id": "GL-SITE-003", "production_date": "2026-11-20", "kwh": 9.0, "ingested": "2026-11-21", "manufacturer": "SolarEdge"},
+    {"site_id": "GL-SITE-006", "production_date": "2026-11-19", "kwh": 4.0, "ingested": "2026-11-20", "manufacturer": "SolarEdge"},
+    {"site_id": "GL-SITE-007", "production_date": "2026-11-18", "kwh": 0.0, "ingested": "2026-11-19", "manufacturer": "Enphase"},
+    {"site_id": "GL-SITE-008", "production_date": "2026-07-01", "kwh": 3.0, "ingested": "2026-11-01", "manufacturer": "Tesla"},
+    {"site_id": "GL-SITE-009", "production_date": "2026-11-17", "kwh": -1.0, "ingested": "2026-11-18", "manufacturer": "SolarEdge"},
+    {"site_id": "GL-SITE-010", "production_date": "2026-11-16", "kwh": 5.0, "ingested": "2026-11-17", "manufacturer": "Enphase"},
+    {"site_id": "GL-SITE-011", "production_date": "2026-11-15", "kwh": 2.0, "ingested": "2026-11-16", "manufacturer": "Tesla"},
+]
+
+# Two identical copies of the same site-day. The adapter keeps one and does not sum.
+GOODLEAP_SNOWFLAKE_ROWS = [
+    {"site_id": "GL-SITE-001", "production_date": "2026-11-22", "kwh": 15.0},
+    {"site_id": "GL-SITE-001", "production_date": "2026-11-22", "kwh": 15.0},
+    {"site_id": "GL-SITE-002", "production_date": "2026-11-21", "kwh": None},
+    {"site_id": "GL-SITE-006", "production_date": "2026-11-19", "kwh": 4.0},
+    {"site_id": "GL-SITE-007", "production_date": "2026-11-18", "kwh": 0.0},
+    {"site_id": "GL-SITE-008", "production_date": "2026-07-01", "kwh": 3.0},
+    {"site_id": "GL-SITE-009", "production_date": "2026-11-17", "kwh": -1.0},
+    {"site_id": "GL-SITE-010", "production_date": "2026-11-16", "kwh": 5.0},
+    {"site_id": "GL-SITE-011", "production_date": "2026-11-15", "kwh": 2.0},
+]
+
+GOODLEAP_SYSTEMS = [
+    dict(system_id="SYS-GL-001", financial_account_id="FA-GL-001", sfdc_financial_account_id="001MOCKGL00000001A",
+         contract_number="GL-10001", asset_id="AST-GL-001", site_id="GL-SITE-001",
+         finance_type="Lease", finance_type_verified=False, fund="TEP 8-G", fund_verified=True,
+         asset_status="In Service", account_status="Open", design_manufacturer="Enphase",
+         current_owner="Napoleon Solar Owner", asset_owner="Synthetic GL Owner"),
+    dict(system_id="SYS-GL-002", financial_account_id="FA-GL-001", sfdc_financial_account_id="001MOCKGL00000001A",
+         contract_number="GL-10001", asset_id="AST-GL-002", site_id="GL-SITE-002",
+         finance_type="Lease", finance_type_verified=False, fund="TEP 8-G", fund_verified=True,
+         asset_status="In Service", account_status="Open", design_manufacturer="Tesla",
+         current_owner="Panther Solar Owner", asset_owner="Synthetic GL Owner",
+         notes=("Second site on FA-GL-001. Grain is finance account plus site, not one parent asset.",)),
+    dict(system_id="SYS-GL-003", financial_account_id="FA-GL-003", sfdc_financial_account_id="001MOCKGL00000003A",
+         contract_number="GL-10003", asset_id="AST-GL-003", site_id="GL-SITE-003",
+         finance_type="Lease", finance_type_verified=False, fund="TEP 8-G", fund_verified=True,
+         asset_status="In Service", account_status="Open", design_manufacturer="SolarEdge",
+         current_owner="Napoleon Solar Owner", asset_owner="Synthetic GL Owner",
+         notes=("File has kWh. Daily fact has no row. Drop after the file landed.",)),
+    dict(system_id="SYS-GL-004", financial_account_id="FA-GL-004", sfdc_financial_account_id="001MOCKGL00000004A",
+         contract_number="GL-10004", asset_id="AST-GL-004", site_id="GL-SITE-004",
+         finance_type="Lease", finance_type_verified=False, fund="TEP 8-I", fund_verified=True,
+         asset_status="In Service", account_status="Open", design_manufacturer="Enphase",
+         current_owner="Napoleon Solar Owner", asset_owner="Synthetic GL Owner",
+         notes=("Mapped Enphase design, no file row. Stand-in for a dark GoodLeap Enphase system.",)),
+    dict(system_id="SYS-GL-005", financial_account_id="FA-GL-005", sfdc_financial_account_id="001MOCKGL00000005A",
+         contract_number="GL-10005", asset_id="AST-GL-005", site_id="GL-SITE-005",
+         finance_type="Lease", finance_type_verified=False, fund="TEP 8-G", fund_verified=True,
+         asset_status="In Service", account_status="Open", design_manufacturer=None,
+         current_owner=None, asset_owner="Synthetic GL Owner"),
+    dict(system_id="SYS-GL-006", financial_account_id="FA-GL-006", sfdc_financial_account_id="001MOCKGL00000006A",
+         contract_number="GL-10006", asset_id="AST-GL-006", site_id="GL-SITE-006",
+         finance_type="Lease", finance_type_verified=False, fund="TEP 8-G", fund_verified=True,
+         asset_status="In Service", account_status="Open", design_manufacturer="Enphase",
+         current_owner="Panther Solar Owner", asset_owner="Synthetic GL Owner",
+         notes=("Design manufacturer is Enphase. File MANUFACTURER_NAME is SolarEdge. The feed OEM is the one on the measurement.",)),
+    dict(system_id="SYS-GL-007", financial_account_id="FA-GL-007", sfdc_financial_account_id="001MOCKGL00000007A",
+         contract_number="GL-10007", asset_id="AST-GL-007", site_id="GL-SITE-007",
+         finance_type="Lease", finance_type_verified=False, fund="TEP 8-I", fund_verified=True,
+         asset_status="In Service", account_status="Open", design_manufacturer="Enphase",
+         current_owner="Napoleon Solar Owner", asset_owner="Synthetic GL Owner"),
+    dict(system_id="SYS-GL-008", financial_account_id="FA-GL-008", sfdc_financial_account_id="001MOCKGL00000008A",
+         contract_number="GL-10008", asset_id="AST-GL-008", site_id="GL-SITE-008",
+         finance_type="Lease", finance_type_verified=False, fund="TEP 8-G", fund_verified=True,
+         asset_status="In Service", account_status="Open", design_manufacturer="Tesla",
+         current_owner="Napoleon Solar Owner", asset_owner="Synthetic GL Owner",
+         notes=("Production day is 2026-07-01. File load timestamp is 2026-11-01. Load time is not last production.",)),
+    dict(system_id="SYS-GL-009", financial_account_id="FA-GL-009", sfdc_financial_account_id="001MOCKGL00000009A",
+         contract_number="GL-10009", asset_id="AST-GL-009", site_id="GL-SITE-009",
+         finance_type="Lease", finance_type_verified=False, fund="TEP 8-G", fund_verified=True,
+         asset_status="In Service", account_status="Open", design_manufacturer="SolarEdge",
+         current_owner="Panther Solar Owner", asset_owner="Synthetic GL Owner",
+         notes=("Negative kWh stays on the daily path. The monthly fact drops negatives. This app does not call it zero.",)),
+    dict(system_id="SYS-GL-010", financial_account_id="FA-GL-010", sfdc_financial_account_id="001MOCKGL00000010A",
+         contract_number="GL-10010", asset_id="AST-GL-010", site_id=COLLISION_ASSET_ALIAS,
+         finance_type="Lease", finance_type_verified=False, fund="TEP 8-G", fund_verified=True,
+         asset_status="In Service", account_status="Open", design_manufacturer="Enphase",
+         current_owner="SYNTHETIC-OTHER-OWNER", asset_owner="Synthetic GL Owner",
+         notes=("SITE_ID equals a Sunnova financial-account name. Originator stays on the key. Monthly owner filter would drop SYNTHETIC-OTHER-OWNER; the fleet denominator does not.",)),
+    dict(system_id="SYS-GL-011", financial_account_id="FA-GL-011", sfdc_financial_account_id="001MOCKGL00000011A",
+         contract_number=COLLISION_CONTRACT, asset_id="AST-GL-011", site_id="GL-SITE-011",
+         finance_type="Lease", finance_type_verified=False, fund="TEP 8-I", fund_verified=True,
+         asset_status="In Service", account_status="Open", design_manufacturer="Tesla",
+         current_owner="Napoleon Solar Owner", asset_owner="Synthetic GL Owner",
+         notes=("Contract number collides with a SunPower lease and a PosiGen contract. SPEAR is not applicable.",)),
+    dict(system_id="SYS-GL-012", financial_account_id="FA-GL-012", sfdc_financial_account_id="001MOCKGL00000012A",
+         contract_number="GL-10012", asset_id="AST-GL-012", site_id="GL-SITE-012",
+         finance_type="Lease", finance_type_verified=False, fund="TEP 8-G", fund_verified=True,
+         asset_status="Retired", account_status="Closed", design_manufacturer="Enphase",
+         current_owner="Napoleon Solar Owner", asset_owner="Synthetic GL Owner"),
+]
+
+# PosiGen: tape PID, OEM crosswalk keeps the latest PID per OEM_ID, telemetry is
+# PDR PRODUCTION_DAILY_SYS joined through DATA_SOURCE_SITE_METER.SITE_ID = OEM_ID.
+# There is no PosiGen branch of FACT_ASSET_SOLAR_TELEMETRY_DAILY.
+POSIGEN_OEM_CROSSWALK = [
+    {"oem_id": "OEM-1", "pid": "PG-PID-001", "manufacturer": "Tesla", "is_latest": True},
+    {"oem_id": "OEM-2", "pid": "PG-PID-002", "manufacturer": "Enphase", "is_latest": True},
+    {"oem_id": "OEM-3", "pid": "PG-PID-003", "manufacturer": "SolarEdge", "is_latest": True},
+    {"oem_id": "OEM-5", "pid": "PG-PID-005", "manufacturer": "Tesla", "is_latest": True},
+    {"oem_id": "OEM-6", "pid": "PG-PID-006", "manufacturer": "Enphase", "is_latest": True},
+    {"oem_id": "OEM-7", "pid": "PG-PID-007", "manufacturer": "SolarEdge", "is_latest": True},
+    {"oem_id": "OEM-8", "pid": "PG-PID-008", "manufacturer": "Tesla", "is_latest": True},
+    {"oem_id": "OEM-1", "pid": "PG-PID-009", "manufacturer": "Tesla", "is_latest": False},
+    {"oem_id": "OEM-10", "pid": "PG-PID-010", "manufacturer": "Enphase", "is_latest": True},
+]
+
+# DATA_SOURCE_SITE_METER.SITE_ID = OEM_ID, then daily sys on (data_source_id, serial).
+POSIGEN_METERS = {
+    "OEM-1": {"data_source_id": 11, "meter_serial": "M-PG-1"},
+    "OEM-2": {"data_source_id": 1, "meter_serial": "M-PG-2"},
+    "OEM-3": {"data_source_id": 6, "meter_serial": "M-PG-3"},
+    "OEM-5": {"data_source_id": 15, "meter_serial": "M-PG-5"},
+    "OEM-6": {"data_source_id": 1, "meter_serial": "M-PG-6"},
+    "OEM-7": {"data_source_id": 6, "meter_serial": "M-PG-7"},
+    "OEM-8": {"data_source_id": 11, "meter_serial": "M-PG-8"},
+    "OEM-10": {"data_source_id": 1, "meter_serial": "M-PG-10"},
+}
+
+POSIGEN_DAILY_ROWS = [
+    {"data_source_id": 11, "meter_serial": "M-PG-1", "production_date": "2026-11-25", "value": 7.0, "updated": "2026-11-25"},
+    {"data_source_id": 1, "meter_serial": "M-PG-2", "production_date": "2026-11-24", "value": 0.0, "updated": "2026-11-24"},
+    {"data_source_id": 15, "meter_serial": "M-PG-5", "production_date": "2026-11-23", "value": 4.5, "updated": "2026-11-23"},
+    {"data_source_id": 1, "meter_serial": "M-PG-6", "production_date": "2026-08-01", "value": 4.0, "updated": "2026-08-02"},
+    {"data_source_id": 6, "meter_serial": "M-PG-7", "production_date": "2026-11-20", "value": 3.0, "updated": "2026-11-20"},
+    {"data_source_id": 11, "meter_serial": "M-PG-8", "production_date": "2026-11-20", "value": 3.0, "updated": "2026-11-20"},
+    {"data_source_id": 1, "meter_serial": "M-PG-10", "production_date": "2026-11-19", "value": 2.0, "updated": "2026-11-19"},
+]
+
+# Monthly fact keyed by PID on this adapter. Not the daily telemetry fact.
+POSIGEN_MONTHLY_PIDS = {"PG-PID-001", "PG-PID-002", "PG-PID-003", "PG-PID-006", "PG-PID-007", "PG-PID-008", "PG-PID-010"}
+
+POSIGEN_SYSTEMS = [
+    dict(system_id="SYS-PG-001", financial_account_id="FA-PG-001", sfdc_financial_account_id="001MOCKPG00000001A",
+         contract_number=COLLISION_CONTRACT, asset_id="AST-PG-001", pid="PG-PID-001", oem_id="OEM-1",
+         finance_type="Lease", finance_type_verified=False, fund="TEP 8-I", fund_verified=True,
+         asset_status="In Service", account_status="Open", placed_in_service=True, product_type="standard",
+         asset_owner="Synthetic PG Owner"),
+    dict(system_id="SYS-PG-002", financial_account_id="FA-PG-002", sfdc_financial_account_id="001MOCKPG00000002A",
+         contract_number="PG-10002", asset_id="AST-PG-002", pid="PG-PID-002", oem_id="OEM-2",
+         finance_type="Lease", finance_type_verified=False, fund="TEP 8-I", fund_verified=True,
+         asset_status="In Service", account_status="Open", placed_in_service=True, product_type="standard",
+         asset_owner="Synthetic PG Owner"),
+    dict(system_id="SYS-PG-003", financial_account_id="FA-PG-003", sfdc_financial_account_id="001MOCKPG00000003A",
+         contract_number="PG-10003", asset_id="AST-PG-003", pid="PG-PID-003", oem_id="OEM-3",
+         finance_type="Lease", finance_type_verified=False, fund="TEP 8-I", fund_verified=True,
+         asset_status="In Service", account_status="Open", placed_in_service=True, product_type="standard",
+         asset_owner="Synthetic PG Owner",
+         notes=("OEM map hits. No PDR daily row. Monthly fact still has the PID. Downstream without the daily read.",)),
+    dict(system_id="SYS-PG-004", financial_account_id="FA-PG-004", sfdc_financial_account_id="001MOCKPG00000004A",
+         contract_number="PG-10004", asset_id="AST-PG-004", pid="PG-PID-004", oem_id=None,
+         finance_type="Lease", finance_type_verified=False, fund="TEP 8-I", fund_verified=True,
+         asset_status="In Service", account_status="Open", placed_in_service=True, product_type="standard",
+         asset_owner="Synthetic PG Owner",
+         notes=("Tape PID with no OEM_ID. Cannot join DATA_SOURCE_SITE_METER.",)),
+    dict(system_id="SYS-PG-005", financial_account_id="FA-PG-005", sfdc_financial_account_id="001MOCKPG00000005A",
+         contract_number="PG-10005", asset_id="AST-PG-005", pid="PG-PID-005", oem_id="OEM-5",
+         finance_type="Lease", finance_type_verified=False, fund="TEP 8-G", fund_verified=True,
+         asset_status="In Service", account_status="Open", placed_in_service=True, product_type="standard",
+         asset_owner="Synthetic PG Owner",
+         notes=("PDR daily is present through OEM_ID. Monthly fact has no PID. Drop after the share.",)),
+    dict(system_id="SYS-PG-006", financial_account_id="FA-PG-006", sfdc_financial_account_id="001MOCKPG00000006A",
+         contract_number="PG-10006", asset_id="AST-PG-006", pid="PG-PID-006", oem_id="OEM-6",
+         finance_type="Lease", finance_type_verified=False, fund="TEP 8-I", fund_verified=True,
+         asset_status="In Service", account_status="Open", placed_in_service=True, product_type="standard",
+         asset_owner="Synthetic PG Owner"),
+    dict(system_id="SYS-PG-007", financial_account_id="FA-PG-007", sfdc_financial_account_id="001MOCKPG00000007A",
+         contract_number="PG-10007", asset_id="AST-PG-007", pid="PG-PID-007", oem_id="OEM-7",
+         finance_type="Lease", finance_type_verified=False, fund="TEP 8-I", fund_verified=True,
+         asset_status="In Service", account_status="Open", placed_in_service=True, product_type="roof_rental",
+         asset_owner="Synthetic PG Owner",
+         notes=("Daylight forces roof rental inactive. The monthly model does not. Default keeps it. The exclusion is a setting.",)),
+    dict(system_id="SYS-PG-008", financial_account_id="FA-PG-008", sfdc_financial_account_id="001MOCKPG00000008A",
+         contract_number="PG-10008", asset_id="AST-PG-008", pid="PG-PID-008", oem_id="OEM-8",
+         finance_type="Lease", finance_type_verified=False, fund="TEP 8-I", fund_verified=True,
+         asset_status="In Service", account_status="Open", placed_in_service=True, product_type="prepaid_lease",
+         asset_owner="Synthetic PG Owner",
+         notes=("Daylight forces prepaid lease inactive. Default keeps it.",)),
+    dict(system_id="SYS-PG-009", financial_account_id="FA-PG-009", sfdc_financial_account_id="001MOCKPG00000009A",
+         contract_number="PG-10009", asset_id="AST-PG-009", pid="PG-PID-009", oem_id="OEM-1",
+         finance_type="Lease", finance_type_verified=False, fund="TEP 8-I", fund_verified=True,
+         asset_status="In Service", account_status="Open", placed_in_service=True, product_type="standard",
+         asset_owner="Synthetic PG Owner",
+         notes=("Older PID for OEM-1. The OEM table keeps the latest PID. kWh stays on SYS-PG-001 and is not copied here.",)),
+    dict(system_id="SYS-PG-010", financial_account_id="FA-PG-010", sfdc_financial_account_id="001MOCKPG00000010A",
+         contract_number="PG-10010", asset_id="AST-PG-010", pid="PG-PID-010", oem_id="OEM-10",
+         finance_type="Lease", finance_type_verified=False, fund="TEP 8-I", fund_verified=True,
+         asset_status="In Service", account_status="Open", placed_in_service=False, product_type="standard",
+         asset_owner="Synthetic PG Owner",
+         notes=("No placed-in-service date. The monthly population requires one. Provisional default excludes it.",)),
+]
+
+# Commercial grain is FLEET SITE_ID. Ingest log and interval fact are different clocks.
+# STATUS values are not verified. "Active" / "Inactive" are provisional placeholders.
+COMMERCIAL_INTERVALS = [
+    {"site_id": "SITE-C-001", "timestamp": "2026-11-27", "value": 120.0, "inserted": "2026-11-27"},
+    {"site_id": "SITE-C-002", "timestamp": "2026-11-26", "value": 0.0, "inserted": "2026-11-26"},
+    {"site_id": "SITE-C-003", "timestamp": "2026-11-26", "value": None, "inserted": "2026-11-26"},
+    {"site_id": "SITE-C-004", "timestamp": "2026-10-15", "value": 10.0, "inserted": "2026-11-27"},
+    {"site_id": "SITE-C-010", "timestamp": "2026-11-26", "value": 40.0, "inserted": "2026-11-26"},
+    {"site_id": "SITE-C-012", "timestamp": "2026-11-24", "value": 15.0, "inserted": "2026-11-24"},
+    {"site_id": "SITE-C-013", "timestamp": "2026-11-01", "value": 8.0, "inserted": "2026-11-02"},
+    {"site_id": "SITE-C-014", "timestamp": "2026-11-22", "value": 9.0, "inserted": "2026-11-22"},
+    {"site_id": "SITE-C-015", "timestamp": "2026-11-21", "value": 11.0, "inserted": "2026-11-21"},
+    {"site_id": "SITE-C-019", "timestamp": "2026-11-24", "value": 6.0, "inserted": "2026-11-25"},
+]
+
+# Missing key means the ingest report has no row (UNKNOWN), not a failed run.
+COMMERCIAL_INGEST = {
+    "SITE-C-001": "SUCCESS",
+    "SITE-C-002": "SUCCESS",
+    "SITE-C-003": "SUCCESS",
+    "SITE-C-004": "SUCCESS",
+    "SITE-C-007": "SUCCESS",
+    "SITE-C-012": "SUCCESS",
+    "SITE-C-013": "SUCCESS",
+    "SITE-C-014": "SUCCESS",
+    "SITE-C-015": "SUCCESS",
+    "SITE-C-018": "NO_DATA",
+    "SITE-C-019": "SUCCESS",
+}
+
+COMMERCIAL_SITES = [
+    dict(system_id="SITE-C-001", site_id="SITE-C-001", datasource="AlsoEnergy", fund="SYNTHETIC-COMM-FUND", fund_verified=False,
+         commercial_status="Active", owner="Synthetic Site Owner", ssm_id="SSM-C-001"),
+    dict(system_id="SITE-C-002", site_id="SITE-C-002", datasource="Enphase", fund="SYNTHETIC-COMM-FUND", fund_verified=False,
+         commercial_status="Active", owner="Synthetic Site Owner", ssm_id="SSM-C-002"),
+    dict(system_id="SITE-C-003", site_id="SITE-C-003", datasource="SMA", fund="SYNTHETIC-COMM-FUND", fund_verified=False,
+         commercial_status="Active", owner="Synthetic Site Owner", ssm_id="SSM-C-003"),
+    dict(system_id="SITE-C-004", site_id="SITE-C-004", datasource="Aderis", fund="SYNTHETIC-COMM-FUND", fund_verified=False,
+         commercial_status="Active", owner="Synthetic Site Owner", ssm_id="SSM-C-004",
+         notes=("TIMESTAMP_NATIVE is 2026-10-15. LAST_LOADED_AT stand-in is 2026-11-27. A reload is not new production.",)),
+    dict(system_id="SITE-C-005", site_id="SITE-C-005", datasource="Power Factors", fund="SYNTHETIC-COMM-FUND", fund_verified=False,
+         commercial_status="Active", owner="Synthetic Site Owner", ssm_id="SSM-C-005",
+         notes=("No interval and no ingest log. The freshness report would omit this site. The DIM_SITE denominator keeps it. Ingest is UNKNOWN, not zero.",)),
+    dict(system_id="SITE-C-006", site_id="SITE-C-006", datasource=None, fund="SYNTHETIC-COMM-FUND", fund_verified=False,
+         commercial_status="Active", owner="Synthetic Site Owner", ssm_id="SSM-C-006",
+         notes=("DIM_SITE row with no DIM_SITE_DATASOURCE link.",)),
+    dict(system_id="SITE-C-007", site_id="SITE-C-007", datasource="Blend", fund="SYNTHETIC-COMM-FUND", fund_verified=False,
+         commercial_status="Active", owner="Synthetic Site Owner", ssm_id="SSM-C-007",
+         notes=("Ingest SUCCESS and no gold interval. The pipeline dropped the site after the log.",)),
+    dict(system_id="SITE-C-008", site_id="SITE-C-008", datasource="Solcast", fund="SYNTHETIC-COMM-FUND", fund_verified=False,
+         commercial_status="Active", owner="Synthetic Site Owner", ssm_id="SSM-C-008", kind="weather",
+         notes=("Solcast is weather. The energy signal list was not enumerated. Production telemetry is not applicable.",)),
+    dict(system_id="SITE-C-009", site_id="SITE-C-009", datasource="PVS", fund="SYNTHETIC-COMM-FUND", fund_verified=False,
+         commercial_status="Active", owner="Synthetic Site Owner", ssm_id="SSM-C-009", kind="pvs",
+         notes=("PVS is registered inactive. RAW_PVS is not built. This is not a zero and not a missing-telemetry gap.",)),
+    dict(system_id="SITE-C-010", site_id="SITE-C-010", datasource="Enphase", fund="SYNTHETIC-COMM-FUND", fund_verified=False,
+         commercial_status="Active", owner="Synthetic Site Owner", ssm_id="SSM-C-010",
+         notes=("Interval exists. Ingest log has no row, so ingest is UNKNOWN. That is not a pipeline gap.",)),
+    dict(system_id="SITE-C-011", site_id="SITE-C-011", datasource="SMA", fund="SYNTHETIC-COMM-FUND", fund_verified=False,
+         commercial_status="Inactive", owner="Synthetic Site Owner", ssm_id="SSM-C-011",
+         notes=("Status label Inactive is a provisional placeholder. DIM_SITE.STATUS values are not verified.",)),
+    dict(system_id="SITE-C-012", site_id="SITE-C-012", datasource="PVCA", fund="SYNTHETIC-COMM-FUND", fund_verified=False,
+         commercial_status="Active", owner="Synthetic Site Owner", ssm_id="SSM-C-012"),
+    dict(system_id="SITE-C-013", site_id="SITE-C-013", datasource="AlsoEnergy", fund="SYNTHETIC-COMM-FUND", fund_verified=False,
+         commercial_status="Active", owner="Synthetic Site Owner", ssm_id="SSM-C-013"),
+    dict(system_id="SITE-C-014", site_id="SITE-C-014", datasource="SMA", fund="SYNTHETIC-COMM-FUND", fund_verified=False,
+         commercial_status="Active", owner="Synthetic Site Owner", ssm_id="SSM-C-014"),
+    dict(system_id="SITE-C-015", site_id="SITE-C-015", datasource="Enphase", fund="SYNTHETIC-COMM-FUND", fund_verified=False,
+         commercial_status="Active", owner="Synthetic Site Owner", ssm_id=COLLISION_SFDC_ID,
+         notes=("SSM_ID equals a synthetic Sunnova financial-account id. The commercial adapter does not join it to that account.",)),
+    dict(system_id="SITE-C-018", site_id="SITE-C-018", datasource="SynaptiQ", fund="SYNTHETIC-COMM-FUND", fund_verified=False,
+         commercial_status="Active", owner="Synthetic Site Owner", ssm_id="SSM-C-018",
+         notes=("Ingest status NO_DATA is an observed log row, so source is ABSENT, not UNKNOWN.",)),
+    dict(system_id="SITE-C-019", site_id="SITE-C-019", datasource="SynaptiQ", fund="SYNTHETIC-COMM-FUND", fund_verified=False,
+         commercial_status="Active", owner="Synthetic Site Owner", ssm_id="SSM-C-019",
+         notes=("Measurement 2026-11-24 is inside a 21-day window and outside the provisional 2-day commercial book window.",)),
+]
+
+# Enrolled vendor feed with null SITE_ID. Not a DIM_SITE denominator row.
+COMMERCIAL_UNMAPPED_FEEDS = [
+    dict(system_id="FEED-C-016", vendor_site_id="VENDOR-UNMAPPED-1", datasource="SynaptiQ",
+         notes=("Staging unmapped feed. SITE_ID is null. Kept in the catalog. Not in the site denominator.",)),
+]
+
+# Provisional synthetic diagnostics. Not an OEM fault catalog and not a
+# validated rule. Truck-roll rows must name on-site evidence. A missing
+# telemetry row by itself is not that evidence.
+ON_SITE_EVIDENCE = {"hardware_fault", "physical_damage", "meter_removed", "remote_attempts_failed"}
+
+RECOVERY_DIAGNOSTICS = {
+    "SYS-SN-007": {
+        "category": "truck_roll",
+        "evidence_kind": "hardware_fault",
+        "suspected_root_cause": "Inverter hardware fault after two failed remote resets.",
+        "recommended_action": "Schedule an on-site inverter inspection. Remote recovery was already attempted.",
+        "supporting_evidence": "Synthetic fault code E-117 on Enphase SunStreet. Last measurement 2026-10-01. Two remote resets failed. The stale date alone is not the classification.",
+        "confidence": "high",
+    },
+    "SYS-GL-008": {
+        "category": "truck_roll",
+        "evidence_kind": "meter_removed",
+        "suspected_root_cause": "Production meter is no longer installed.",
+        "recommended_action": "Truck roll to replace the meter. A data fix will not restore production.",
+        "supporting_evidence": "Synthetic field note: the meter was removed on 2026-07-02. Last kWh predates the removal.",
+        "confidence": "high",
+    },
+    "SITE-C-013": {
+        "category": "truck_roll",
+        "evidence_kind": "physical_damage",
+        "suspected_root_cause": "Damaged meter cabinet at the site.",
+        "recommended_action": "On-site cabinet repair. Do not dispatch from the stale interval alone.",
+        "supporting_evidence": "Synthetic site photo on 2026-11-03 shows a crushed meter cabinet at AlsoEnergy site SITE-C-013.",
+        "confidence": "high",
+    },
+    "SYS-SN-005": {
+        "category": "remote",
+        "evidence_kind": "zero_with_comms",
+        "suspected_root_cause": "Inverter is online and reporting zero production.",
+        "recommended_action": "Homeowner-assisted reboot and a remote string check before any site visit.",
+        "supporting_evidence": "Generac daily row on 2026-11-25 is 0 kWh. Communication is up. Zero is not a missing row.",
+        "confidence": "medium",
+    },
+    "SITE-C-002": {
+        "category": "remote",
+        "evidence_kind": "homeowner_assist",
+        "suspected_root_cause": "Gateway is online with zero generation, consistent with a tripped breaker.",
+        "recommended_action": "Ask the site contact to reset the breaker, then confirm the next interval remotely.",
+        "supporting_evidence": "Enphase interval on 2026-11-26 is 0 kWh and the ingest log is SUCCESS.",
+        "confidence": "medium",
+    },
+    "SYS-SN-009": {
+        "category": "backend",
+        "evidence_kind": "pipeline_fix",
+        "suspected_root_cause": "Snowflake row exists and the upstream daily read does not.",
+        "recommended_action": "Repair the pipeline join. No homeowner contact.",
+        "supporting_evidence": "Rolling fact is present. Share has no daily row and no R read. Downstream without upstream.",
+        "confidence": "high",
+    },
+    "SITE-C-007": {
+        "category": "backend",
+        "evidence_kind": "pipeline_fix",
+        "suspected_root_cause": "Ingest succeeded and the gold interval was dropped.",
+        "recommended_action": "Replay the interval load. This is a pipeline fix, not a site visit.",
+        "supporting_evidence": "Ingest log SUCCESS and no gold interval for Blend site SITE-C-007.",
+        "confidence": "high",
+    },
+    "SITE-C-003": {
+        "category": "backend",
+        "evidence_kind": "data_correction",
+        "suspected_root_cause": "Interval row is present and the energy value is null.",
+        "recommended_action": "Correct the parser or the source payload. Null is not zero and not a truck roll.",
+        "supporting_evidence": "SMA interval on 2026-11-26 has a null value.",
+        "confidence": "medium",
+    },
+    "SYS-SN-002": {
+        "category": "needs_investigation",
+        "evidence_kind": "missing_telemetry_only",
+        "suspected_root_cause": "No measurement row and no other diagnostic.",
+        "recommended_action": "Collect OEM or installer diagnostics before choosing a recovery path.",
+        "supporting_evidence": "SolarEdge system SYS-SN-002 has no daily row. Missing telemetry alone is not a truck roll.",
+        "confidence": "low",
+    },
+    "SITE-C-005": {
+        "category": "needs_investigation",
+        "evidence_kind": "missing_telemetry_only",
+        "suspected_root_cause": "No interval and no ingest log.",
+        "recommended_action": "Find whether a logger exists before assigning a crew.",
+        "supporting_evidence": "Power Factors site SITE-C-005 has no interval and no ingest row. That is not an on-site fault.",
+        "confidence": "low",
+    },
+}
+
+# Verified restores are a separate synthetic ledger. These systems are
+# reporting in the current snapshot, so they are not open opportunities.
+RECOVERY_OUTCOMES = [
+    {"event_id": "VER-SN-004", "system_id": "SYS-SN-004", "population": "residential", "method": "remote", "restored_on": "2026-06-18"},
+    {"event_id": "VER-SN-008", "system_id": "SYS-SN-008", "population": "residential", "method": "backend", "restored_on": "2026-07-09"},
+    {"event_id": "VER-SP-001", "system_id": "SYS-SP-001", "population": "residential", "method": "truck", "restored_on": "2026-08-14"},
+    {"event_id": "VER-GL-001", "system_id": "SYS-GL-001", "population": "residential", "method": "remote", "restored_on": "2026-09-03"},
+    {"event_id": "VER-PG-001", "system_id": "SYS-PG-001", "population": "residential", "method": "remote", "restored_on": "2026-10-21"},
+    {"event_id": "VER-SN-001", "system_id": "SYS-SN-001", "population": "residential", "method": "backend", "restored_on": "2026-11-06"},
+    {"event_id": "VER-SP-007", "system_id": "SYS-SP-007", "population": "residential", "method": "remote", "restored_on": "2026-11-19"},
+    {"event_id": "VER-C-010", "system_id": "SITE-C-010", "population": "commercial", "method": "remote", "restored_on": "2026-07-22"},
+    {"event_id": "VER-C-012", "system_id": "SITE-C-012", "population": "commercial", "method": "truck", "restored_on": "2026-08-28"},
+    {"event_id": "VER-C-001", "system_id": "SITE-C-001", "population": "commercial", "method": "remote", "restored_on": "2026-09-11"},
+    {"event_id": "VER-C-014", "system_id": "SITE-C-014", "population": "commercial", "method": "backend", "restored_on": "2026-10-16"},
+    {"event_id": "VER-C-015", "system_id": "SITE-C-015", "population": "commercial", "method": "remote", "restored_on": "2026-11-04"},
+    {"event_id": "VER-C-019", "system_id": "SITE-C-019", "population": "commercial", "method": "remote", "restored_on": "2026-11-20"},
+]

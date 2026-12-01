@@ -1,0 +1,20 @@
+-- UNVERIFIED — NOT EXECUTED
+-- Proposed shape check from the IN-119 source inventory (2026-11-27).
+-- Fleet Intelligence does not run this file.
+-- PosiGen is not a branch of FACT_ASSET_SOLAR_TELEMETRY_DAILY.
+-- The monthly path joins OEM_ID to DATA_SOURCE_SITE_METER.SITE_ID.
+
+-- SELECT
+--   COUNT(*) AS tape_pids,
+--   COUNT(m.site_id) AS pids_with_pdr_meter
+-- FROM SUNPOWER_DATAWAREHOUSE.PUBLIC_SSM_POSIGEN.PUBLIC_POSIGEN_DATA_TAPE t
+-- LEFT JOIN PRD_RPT.PDR.DATA_SOURCE_SITE_METER m
+--   ON m.site_id = t.oem_id
+--  AND m._fivetran_deleted = FALSE;
+
+-- Objects named for this book, not selected here:
+--   SUNPOWER_DATAWAREHOUSE.PUBLIC_SSM_POSIGEN.PUBLIC_POSIGEN_DATA_TAPE
+--   SUNPOWER_DATAWAREHOUSE.PUBLIC_SSM_POSIGEN.PUBLIC_POSIGEN_PID_OEMID
+--   PRD_RPT.PDR.DATA_SOURCE_SITE_METER
+--   PRD_RPT.PDR.PRODUCTION_DAILY_SYS
+--   SUNPOWER_DATAWAREHOUSE.DATAMART_COMMON.FACT_ASSET_PRODUCTION_MONTHLY
