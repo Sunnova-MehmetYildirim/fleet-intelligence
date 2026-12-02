@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 from contextlib import asynccontextmanager
 from datetime import date
@@ -81,7 +82,14 @@ app = FastAPI(title="SunStrong Fleet Intelligence", version="0.1.0", lifespan=_l
 register_auth(app)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
+    allow_origins=[
+        origin.strip()
+        for origin in os.environ.get(
+            "FLEET_CORS_ORIGINS",
+            "http://127.0.0.1:5173,http://localhost:5173",
+        ).split(",")
+        if origin.strip()
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["Authorization", "Content-Type", "Accept"],
@@ -216,6 +224,18 @@ def _live_rows(page: int, page_size: int) -> dict:
 @app.get("/api/health")
 def health():
     return {**_meta(), "status": "ok"}
+
+
+@app.get("/healthz")
+def healthz():
+    """Process liveness. Public so a probe does not need a session."""
+    return {"status": "ok"}
+
+
+@app.get("/readyz")
+def readyz():
+    """Process readiness. Does not open Snowflake and does not report query results."""
+    return {"status": "ok"}
 
 
 @app.get("/api/settings")

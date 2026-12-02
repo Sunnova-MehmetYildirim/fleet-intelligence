@@ -1,0 +1,96 @@
+nameOverride: fleet-intelligence
+fullnameOverride: fleet-intelligence
+
+imagePullPolicy: IfNotPresent
+
+# platform-helm writes this key in <app>/<env>/config.json.
+# Both images use it. Example: base.tag = the first 8 characters of the commit.
+base:
+  tag: local
+
+api:
+  repository: fleet-intelligence-api
+  tag: local
+  port: 8787
+  replicas: 1
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+
+web:
+  repository: fleet-intelligence-web
+  tag: local
+  port: 8080
+  replicas: 1
+  apiUpstream: fleet-intelligence-api:8787
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 250m
+      memory: 256Mi
+
+serviceAccount:
+  create: true
+  name: fleet-intelligence
+  # Karun sets this after the OIDC role exists. Empty omits the annotation.
+  roleArn: ""
+
+ingress:
+  enabled: true
+  # Same internal ingress class as pvs-triage-service.dev.mysunstrong.com.
+  # That name currently resolves to 172.26.180.239 and 172.26.182.235.
+  className: ""
+  host: fleet-intelligence.dev.mysunstrong.com
+  annotations: {}
+
+config:
+  fleetAuthMode: entra
+  snowflakeLive: "true"
+  snowflakeEnabled: "true"
+  snowflakeAccount: sunstrong-sunstrongwest
+  snowflakeAuthenticator: SNOWFLAKE_JWT
+  snowflakeRole: SUNPOWER_ANALYST
+  snowflakeWarehouse: SUNPOWER_HUMAN_USAGE
+  snowflakeDatabase: SUNPOWER_DATAWAREHOUSE
+  snowflakeRefreshSeconds: "0"
+  snowflakeUser: ""
+  snowflakePrivateKeyPath: /var/run/secrets/snowflake/private_key.p8
+  entraTenantId: ""
+  entraClientId: ""
+  entraRedirectUri: https://fleet-intelligence.dev.mysunstrong.com
+  entraApiScope: ""
+  entraPostLogoutRedirectUri: https://fleet-intelligence.dev.mysunstrong.com/login
+
+snowflake:
+  # Karun creates this Secret in the app namespace. The chart does not contain the key.
+  secretName: fleet-intelligence-snowflake
+  key: private_key.p8
+  optional: true
+
+analysis:
+  suspend: true
+  schedule: "0 11 * * *"
+  scheduled: "false"
+
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+
+apiSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: false
+  capabilities:
+    drop: ["ALL"]
+
+webSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: false
+  capabilities:
+    drop: ["ALL"]

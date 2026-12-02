@@ -1,0 +1,6 @@
+apiVersion: v2
+name: fleet-intelligence
+description: Fleet Intelligence API and web UI for the platform EKS development cluster.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

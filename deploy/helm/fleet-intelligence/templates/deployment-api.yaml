@@ -1,0 +1,58 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fleet-intelligence-api
+  labels:
+    {{- include "fleet-intelligence.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  replicas: {{ .Values.api.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fleet-intelligence
+      app.kubernetes.io/component: api
+  template:
+    metadata:
+      labels:
+        {{- include "fleet-intelligence.labels" . | nindent 8 }}
+        app.kubernetes.io/component: api
+    spec:
+      serviceAccountName: {{ .Values.serviceAccount.name }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: api
+          image: "{{ .Values.api.repository }}:{{ .Values.base.tag | default .Values.api.tag }}"
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          securityContext:
+            {{- toYaml .Values.apiSecurityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.api.port }}
+          envFrom:
+            - configMapRef:
+                name: fleet-intelligence-api
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.api.resources | nindent 12 }}
+          volumeMounts:
+            - name: snowflake-key
+              mountPath: /var/run/secrets/snowflake
+              readOnly: true
+      volumes:
+        - name: snowflake-key
+          secret:
+            secretName: {{ .Values.snowflake.secretName }}
+            optional: {{ .Values.snowflake.optional }}
+            items:
+              - key: {{ .Values.snowflake.key }}
+                path: private_key.p8

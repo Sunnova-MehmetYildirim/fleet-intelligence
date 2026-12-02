@@ -1,0 +1,28 @@
+# Proposed only. This file is not applied.
+# Reference: https://pvs-triage-service.dev.mysunstrong.com/
+# Deployment pvs-agent-mcp-triage-service, ArgoCD app pvs-agent.
+# Karun adds the equivalent Application in SunPower/platform-eks-dev.
+# Image tags come from SunStrong-Management/platform-helm
+# fleet-intelligence/dev/config.json key base.tag.
+# The reusable workflow full-deploy.yaml updates that key.
+# Do not sync this until the ECR repositories, namespace, internal ingress
+# class, and Snowflake secret exist.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: fleet-intelligence-dev
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/SunStrong-Management/fleet-intelligence.git
+    targetRevision: main
+    path: deploy/helm/fleet-intelligence
+    helm:
+      valueFiles:
+        - values.yaml
+        - values-dev.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: fleet-intelligence
+  syncPolicy: {}

@@ -1,0 +1,21 @@
+# Development overlay. Reference service:
+# https://pvs-triage-service.dev.mysunstrong.com/
+# That name resolves to the private ingress (172.26.180.239, 172.26.182.235).
+# This host stays on that same internal ingress.
+# Image tags stay local until fleet-intelligence/dev/config.json supplies base.tag.
+api:
+  repository: fleet-intelligence-api
+  tag: local
+web:
+  repository: fleet-intelligence-web
+  tag: local
+ingress:
+  host: fleet-intelligence.dev.mysunstrong.com
+config:
+  fleetAuthMode: entra
+  snowflakeRefreshSeconds: "0"
+  entraRedirectUri: https://fleet-intelligence.dev.mysunstrong.com
+  entraPostLogoutRedirectUri: https://fleet-intelligence.dev.mysunstrong.com/login
+analysis:
+  suspend: true
+  scheduled: "false"

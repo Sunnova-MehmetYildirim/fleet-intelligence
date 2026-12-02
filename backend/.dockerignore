@@ -1,0 +1,9 @@
+.venv
+venv
+.pydeps
+__pycache__
+.pytest_cache
+tests
+.env
+local-users.json
+*.pyc

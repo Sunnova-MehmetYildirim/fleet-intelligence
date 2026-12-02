@@ -124,6 +124,14 @@ def test_configured_response_has_spa_fields_and_no_secret(client, monkeypatch):
     assert "client_secret" not in body
 
 
+def test_kubernetes_probes_do_not_require_a_session(client):
+    assert client.get("/healthz").status_code == 200
+    assert client.get("/healthz").json() == {"status": "ok"}
+    assert client.get("/readyz").status_code == 200
+    assert client.get("/readyz").json() == {"status": "ok"}
+    assert client.get("/api/health").status_code == 401
+
+
 def test_bypass_is_ignored_unless_exact_and_does_not_invent_a_profile(client, monkeypatch):
     for value in ("", "true", "TRUE", "yes", "0"):
         monkeypatch.setenv("FLEET_AUTH_DISABLED", value)

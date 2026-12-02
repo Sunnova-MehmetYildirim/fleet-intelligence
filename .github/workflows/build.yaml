@@ -1,0 +1,102 @@
+name: build
+
+on:
+  push:
+    branches:
+      - ci/deployment-validation
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  helm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.17.4
+
+      - name: Lint, render, and validate manifests
+        run: |
+          set -euo pipefail
+          chart=deploy/helm/fleet-intelligence
+          helm lint "$chart" -f "$chart/values.yaml" -f "$chart/values-dev.yaml"
+          helm template fleet-intelligence "$chart" -f "$chart/values.yaml" -f "$chart/values-dev.yaml" > rendered.yaml
+          curl -sL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | tar -xz
+          ./kubeconform -summary -kubernetes-version 1.32.0 rendered.yaml
+          grep -q 'fleet-intelligence.dev.mysunstrong.com' rendered.yaml
+          grep -q 'SNOWFLAKE_JWT' rendered.yaml
+          grep -q 'SNOWFLAKE_REFRESH_SECONDS: "0"' rendered.yaml
+          grep -q 'suspend: true' rendered.yaml
+          if grep -q 'LoadBalancer' rendered.yaml; then
+            echo 'rendered chart contains a load balancer'
+            exit 1
+          fi
+          if grep -q 'externalbrowser' rendered.yaml; then
+            echo 'rendered chart requests browser Snowflake authentication'
+            exit 1
+          fi
+
+  images:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build images
+        run: |
+          docker build -t fleet-intelligence-api:ci backend
+          docker build -t fleet-intelligence-web:ci frontend
+
+      - name: Reject root containers
+        run: |
+          set -euo pipefail
+          api_user=$(docker inspect -f '{{.Config.User}}' fleet-intelligence-api:ci)
+          web_user=$(docker inspect -f '{{.Config.User}}' fleet-intelligence-web:ci)
+          test "$api_user" = "fleet"
+          test -n "$web_user"
+          test "$web_user" != "root"
+
+      - name: Start containers
+        run: |
+          docker network create fi
+          docker run -d --name api --network fi \
+            -e FLEET_AUTH_MODE=entra \
+            -e SNOWFLAKE_LIVE=false \
+            -e SNOWFLAKE_ENABLED=false \
+            -e SNOWFLAKE_REFRESH_SECONDS=0 \
+            fleet-intelligence-api:ci
+          docker run -d --name web --network fi \
+            -e API_UPSTREAM=api:8787 \
+            -p 8080:8080 \
+            fleet-intelligence-web:ci
+
+      - name: Smoke test routing, health, and authentication
+        run: |
+          set -euo pipefail
+          ok=0
+          for _ in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:8080/healthz | grep -q '"status":"ok"'; then
+              ok=1
+              break
+            fi
+            sleep 2
+          done
+          test "$ok" = "1"
+          curl -sf http://127.0.0.1:8080/readyz | grep -q '"status":"ok"'
+          code=$(curl -s -o body.txt -w '%{http_code}' http://127.0.0.1:8080/api/health)
+          test "$code" = "401"
+          grep -q 'Authentication required' body.txt
+          curl -sf http://127.0.0.1:8080/ | grep -q 'Fleet Intelligence'
+          curl -sf http://127.0.0.1:8080/commercial | grep -q 'Fleet Intelligence'
+
+      - name: Collect container logs
+        if: always()
+        run: |
+          docker logs api || true
+          docker logs web || true
+          docker rm -f api web || true
+          docker network rm fi || true

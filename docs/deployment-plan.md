@@ -1,8 +1,24 @@
 # Fleet Intelligence deployment plan
 
-Planning only. This document does not apply Terraform, change DNS, create GitHub environments, or change AWS. No Dockerfile or workflow file is added here, so nothing in this repo can deploy on its own.
+The build reference is the running triage service at `https://pvs-triage-service.dev.mysunstrong.com/`. Fleet Intelligence uses that service's platform path: a Helm chart in the application repository, its own ECR images, and the image tag recorded in [SunStrong-Management/platform-helm](https://github.com/SunStrong-Management/platform-helm) at `fleet-intelligence/dev/config.json`. The key is `base.tag`, the first 8 characters of the commit. The readable repository is `SunStrong-Management/platform-helm`. Its reusable workflow `full-deploy.yaml` still checks out `sunpower/platform-helm` with a GitHub App and opens an automerge pull request. This application's workflow does not call that job and does not push images. Trevor Monk asked for that path. Karun documented it on [FM-785](https://sunstrong.atlassian.net/browse/FM-785).
 
-Target hostname: `fleetintelligence.sunstrongmanagement.com`.
+The reference service is one Python container, image `pvs-triage-service`, command `python api.py`, container port `8002`, with a Docker health check. Its Kubernetes Deployment name is `pvs-agent-mcp-triage-service` in account `390981561391`, `us-west-2`. The ArgoCD application recorded for that workload is `pvs-agent`. The development hostname is the service name under `dev.mysunstrong.com`.
+
+Checked 2026-12-02 from this machine: `pvs-triage-service.dev.mysunstrong.com` resolves to `172.26.182.235` and `172.26.180.239`. Those are private addresses, so the development ingress is internal. TCP 443 to that name timed out from this laptop, and the page did not load. Fleet Intelligence development ingress uses the same internal ingress. It does not get a public load balancer.
+
+Development host: `fleet-intelligence.dev.mysunstrong.com`.
+
+Nothing in this repository has been applied to a cluster. The chart, Dockerfiles, and workflow are local until Karun creates the namespace, ECR repositories, ingress class, ArgoCD Application, and secrets.
+
+Preferred later public name: `fleetintelligence.sunstrongmanagement.com`. That name is not the development ingress.
+
+The SiteWorx ECS notes below are the earlier proposal. They are not the path for this deployment.
+
+## Earlier SiteWorx proposal
+
+Planning only. This section does not apply Terraform, change DNS, or change AWS.
+
+Earlier target hostname: `fleetintelligence.sunstrongmanagement.com`.
 
 ## Domain readiness (checked 2026-11-30, evening US Central)
 
@@ -29,7 +45,9 @@ Blocker:
 
 `gh` is still not installed.
 
-## Recommendation
+## Earlier recommendation
+
+This section is the previous ECS proposal. The current path is the EKS chart in `deploy/helm/fleet-intelligence`.
 
 Host Fleet Intelligence the way SiteWorx is hosted: a new, isolated ECS Fargate service behind its own Application Load Balancer and its own ACM certificate, in private subnets, with Microsoft Entra ID for the people using the app and a separate Snowflake key-pair user for data.
 

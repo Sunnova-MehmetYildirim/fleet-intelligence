@@ -1,0 +1,45 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: fleet-intelligence-analysis
+  labels:
+    {{- include "fleet-intelligence.labels" . | nindent 4 }}
+    app.kubernetes.io/component: analysis
+spec:
+  suspend: {{ .Values.analysis.suspend }}
+  schedule: {{ .Values.analysis.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels:
+            {{- include "fleet-intelligence.labels" . | nindent 12 }}
+            app.kubernetes.io/component: analysis
+        spec:
+          serviceAccountName: {{ .Values.serviceAccount.name }}
+          restartPolicy: Never
+          securityContext:
+            {{- toYaml .Values.podSecurityContext | nindent 12 }}
+          containers:
+            - name: analysis
+              image: "{{ .Values.api.repository }}:{{ .Values.base.tag | default .Values.api.tag }}"
+              imagePullPolicy: {{ .Values.imagePullPolicy }}
+              securityContext:
+                {{- toYaml .Values.apiSecurityContext | nindent 16 }}
+              command:
+                - python
+                - -c
+                - "import os,sys; sys.exit(0 if os.environ.get('SNOWFLAKE_SCHEDULED_ANALYSIS','').lower() != 'true' else 2)"
+              env:
+                - name: SNOWFLAKE_SCHEDULED_ANALYSIS
+                  value: {{ .Values.analysis.scheduled | quote }}
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 256Mi
+                limits:
+                  cpu: 500m
+                  memory: 512Mi

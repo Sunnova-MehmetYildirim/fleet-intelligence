@@ -1,0 +1,21 @@
+# Proposed only. This file is not in .github/workflows, so GitHub Actions does not run it.
+# Karun enables it after fleet-intelligence/dev/config.json exists in
+# SunStrong-Management/platform-helm. The called workflow checks out
+# sunpower/platform-helm and opens an automerge pull request there.
+name: update-platform-helm
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    uses: SunStrong-Management/platform-helm/.github/workflows/full-deploy.yaml@main
+    with:
+      application: fleet-intelligence
+      environment: dev
+      image-tag: REPLACE_WITH_SHORT_SHA
+      url: fleet-intelligence.dev.mysunstrong.com
+    secrets: inherit
