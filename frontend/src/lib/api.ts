@@ -11,12 +11,29 @@ export function useApi<T>(path: string | null) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (!path) return;
+    if (!path) {
+      setData(null);
+      setError(null);
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
+    setData(null);
+    setError(null);
     apiFetch(path)
       .then(async (response) => {
-        if (!response.ok) throw new Error(await response.text());
+        if (!response.ok) {
+          const text = await response.text();
+          let message = text;
+          try {
+            const body = JSON.parse(text) as { detail?: unknown };
+            if (typeof body.detail === "string") message = body.detail;
+          } catch {
+            message = text;
+          }
+          throw new Error(message);
+        }
         return response.json() as Promise<T>;
       })
       .then((json) => {

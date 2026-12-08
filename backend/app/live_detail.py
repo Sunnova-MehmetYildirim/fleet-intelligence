@@ -14,8 +14,16 @@ import re
 import threading
 from datetime import date
 
-from app.live_sunnova import MAPPING_GAP, resolve_reporting_window
+from app.live_sunnova import MAPPING_GAP
 from app.metrics import CSV_FIELDS, LIVE_DETAIL_NOTE
+from app.search_filters import (
+    MULTI_SEP,
+    equality_clause,
+    order_with_exact_rank,
+    search_clause,
+    search_rank_sql,
+    unpack_terms,
+)
 from app.snowflake_provider import connect_or_raise, session_config
 
 LIVE_PAGE_SIZES = (25, 50, 100)
@@ -111,11 +119,6 @@ def _sql_str(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
-def _like_pattern(value: str) -> str:
-    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return _sql_str(f"%{escaped}%")
-
-
 def _sql_date(value: date) -> str:
     text = value.isoformat()
     if not _DATE.fullmatch(text):
@@ -123,8 +126,30 @@ def _sql_date(value: date) -> str:
     return f"DATE '{text}'"
 
 
-def _needs_telemetry(reporting_status: str | None, sort: str, exceptions_only: bool, pipeline_gap_only: bool) -> bool:
-    if reporting_status or exceptions_only or pipeline_gap_only:
+def _mapping_clause(mapping_status: str | None) -> str | None:
+    terms = {term.casefold() for term in unpack_terms(mapping_status)}
+    if not terms:
+        return None
+    mapped = "mapped" in terms
+    unmapped = "unmapped" in terms
+    if mapped and unmapped:
+        return None
+    if unmapped:
+        return "reporting_status = 'UNMAPPED'"
+    if mapped:
+        return "reporting_status <> 'UNMAPPED'"
+    return "1 = 0"
+
+
+def _needs_telemetry(
+    reporting_status: str | None,
+    sort: str,
+    exceptions_only: bool,
+    pipeline_gap_only: bool,
+    mapping_status: str | None = None,
+    detail_mapping_status: str | None = None,
+) -> bool:
+    if reporting_status or exceptions_only or pipeline_gap_only or mapping_status or detail_mapping_status:
         return True
     return sort in _TELEMETRY_SORTS
 
@@ -156,20 +181,47 @@ def _gap_expr(downstream: bool) -> str:
     return "IFF(up.meter_serial_number IS NOT NULL AND COALESCE(down.actual_intervals_7day, 0) = 0, TRUE, FALSE)"
 
 
+def _status_clause(reporting_status: str | None) -> str | None:
+    terms = unpack_terms(reporting_status)
+    if not terms:
+        return None
+    if any(term not in _STATUSES for term in terms):
+        return "1 = 0"
+    parts: list[str] = []
+    named = [term for term in terms if term != "PIPELINE_GAP"]
+    if "PIPELINE_GAP" in terms:
+        parts.append("pipeline_gap")
+    if len(named) == 1:
+        parts.append(f"reporting_status = {_sql_str(named[0])}")
+    elif named:
+        clause = equality_clause("reporting_status", MULTI_SEP.join(named))
+        if clause:
+            parts.append(clause)
+    if not parts:
+        return "1 = 0"
+    if len(parts) == 1:
+        return parts[0]
+    return "(" + " OR ".join(parts) + ")"
+
+
 def _status_where(
     reporting_status: str | None,
     exceptions_only: bool,
     pipeline_gap_only: bool,
     downstream: bool,
+    detail_reporting_status: str | None = None,
+    mapping_status: str | None = None,
+    detail_mapping_status: str | None = None,
 ) -> str:
     parts: list[str] = []
-    if reporting_status:
-        if reporting_status == "PIPELINE_GAP":
-            parts.append("pipeline_gap")
-        elif reporting_status in _STATUSES:
-            parts.append(f"reporting_status = {_sql_str(reporting_status)}")
-        else:
-            parts.append("1 = 0")
+    for value in (reporting_status, detail_reporting_status):
+        clause = _status_clause(value)
+        if clause:
+            parts.append(clause)
+    for value in (mapping_status, detail_mapping_status):
+        clause = _mapping_clause(value)
+        if clause:
+            parts.append(clause)
     if pipeline_gap_only or (exceptions_only and downstream):
         parts.append("pipeline_gap")
     elif exceptions_only:
@@ -180,7 +232,7 @@ def _status_where(
 
 
 def _upstream(start: date, end: date, serial_source: str) -> str:
-    if serial_source not in {"detail_page", "searched"}:
+    if serial_source not in {"detail_page", "searched", "monitors"}:
         raise ValueError("serial source")
     return f"""
     upstream AS (
@@ -209,6 +261,13 @@ def _downstream(id_source: str) -> str:
     )"""
 
 
+def _and_clauses(*clauses: str | None) -> str:
+    parts = [clause for clause in clauses if clause]
+    if not parts:
+        return ""
+    return " AND ".join(parts)
+
+
 def _population(
     *,
     finance_type: str | None,
@@ -216,14 +275,27 @@ def _population(
     exact_id: str | None,
     oem: str | None,
     q: str | None,
+    detail_q: str | None = None,
+    detail_q_field: str | None = None,
+    detail_oem: str | None = None,
+    detail_finance_type: str | None = None,
+    detail_financial_account: str | None = None,
 ) -> str:
     extras = ""
     if finance_type == "(blank)":
         extras += "\n    AND fin.financeable_asset_type_c IS NULL"
-    elif finance_type:
+    elif finance_type and MULTI_SEP not in finance_type:
         extras += f"\n    AND fin.financeable_asset_type_c = {_sql_str(finance_type)}"
-    if financial_account:
+    elif finance_type:
+        clause = equality_clause("fin.financeable_asset_type_c", finance_type, "fin.financeable_asset_type_c IS NULL")
+        if clause:
+            extras += f"\n    AND {clause}"
+    if financial_account and MULTI_SEP not in financial_account:
         extras += f"\n    AND fin.id = {_sql_str(financial_account)}"
+    elif financial_account:
+        clause = equality_clause("fin.id", financial_account)
+        if clause:
+            extras += f"\n    AND {clause}"
     if exact_id:
         ident = _sql_str(exact_id)
         extras += (
@@ -232,20 +304,27 @@ def _population(
             f" OR mon.serial_number = {ident})"
         )
     oem_sql = ""
-    if oem:
+    if oem and MULTI_SEP not in oem:
         oem_sql = f"\n  WHERE oem_name = {_sql_str(oem)}"
-    if q and q.strip():
-        pattern = _like_pattern(q.strip())
-        search = f"""
-    system_id ILIKE {pattern} ESCAPE '\\'
-    OR system_asset_id ILIKE {pattern} ESCAPE '\\'
-    OR serial_number ILIKE {pattern} ESCAPE '\\'
-    OR financial_account_id ILIKE {pattern} ESCAPE '\\'
-    OR oem_name ILIKE {pattern} ESCAPE '\\'
-    OR originator ILIKE {pattern} ESCAPE '\\'"""
-        search_sql = f"\n  WHERE ({search}\n  )"
-    else:
-        search_sql = ""
+    elif oem:
+        clause = equality_clause("oem_name", oem)
+        if clause:
+            oem_sql = f"\n  WHERE {clause}"
+    search_parts: list[str] = []
+    for text in (q, detail_q):
+        predicate, _rank = search_clause("sunnova", text)
+        if predicate:
+            search_parts.append(predicate)
+    del detail_q_field
+    for column, value, blank in (
+        ("oem_name", detail_oem, None),
+        ("finance_type", detail_finance_type, "finance_type IS NULL"),
+        ("financial_account_id", detail_financial_account, None),
+    ):
+        clause = equality_clause(column, value, blank)
+        if clause:
+            search_parts.append(clause)
+    search_sql = f"\n  WHERE {_and_clauses(*search_parts)}" if search_parts else ""
     return f"""
     monitors AS (
       SELECT mon.id AS monitor_asset_id,
@@ -318,6 +397,14 @@ def build_live_detail_sql(
     exceptions_only: bool = False,
     pipeline_gap_only: bool = False,
     exact_id: str | None = None,
+    detail_q: str | None = None,
+    detail_q_field: str | None = None,
+    detail_oem: str | None = None,
+    detail_finance_type: str | None = None,
+    detail_financial_account: str | None = None,
+    detail_reporting_status: str | None = None,
+    mapping_status: str | None = None,
+    detail_mapping_status: str | None = None,
 ) -> dict[str, str]:
     """SQL text only. The caller executes it.
 
@@ -333,14 +420,34 @@ def build_live_detail_sql(
         exact_id=exact_id,
         oem=oem,
         q=q,
+        detail_q=detail_q,
+        detail_q_field=detail_q_field,
+        detail_oem=detail_oem,
+        detail_finance_type=detail_finance_type,
+        detail_financial_account=detail_financial_account,
     )
-    order = _order_by(sort, sort_dir)
-    telemetry = _needs_telemetry(reporting_status, sort, exceptions_only, pipeline_gap_only)
+    order = order_with_exact_rank(_order_by(sort, sort_dir), search_rank_sql("sunnova", detail_q or q))
+    telemetry = _needs_telemetry(
+        reporting_status,
+        sort,
+        exceptions_only,
+        pipeline_gap_only,
+        mapping_status,
+        detail_mapping_status,
+    ) or bool(_status_clause(detail_reporting_status) or _mapping_clause(detail_mapping_status))
     interval_expr = "down.actual_intervals_7day" if downstream else "CAST(NULL AS NUMBER)"
     if telemetry:
         downstream_cte = ("," + _downstream("searched")) if downstream else ""
         downstream_join = "\n      LEFT JOIN downstream down ON down.asset_sfdc_id = s.system_asset_id" if downstream else ""
-        where = _status_where(reporting_status, exceptions_only, pipeline_gap_only, downstream)
+        where = _status_where(
+            reporting_status,
+            exceptions_only,
+            pipeline_gap_only,
+            downstream,
+            detail_reporting_status,
+            mapping_status,
+            detail_mapping_status,
+        )
         body = f"""
     WITH {population},
     {_upstream(start, end, "searched")}{downstream_cte},
@@ -555,10 +662,15 @@ def _session(connection):
 
 
 def _query_args(filters: dict) -> dict:
-    start, end, downstream = resolve_reporting_window(
+    from app.live_book import book_bounds
+    from app.live_sunnova import latest_complete_day
+
+    latest = latest_complete_day()
+    start, end, downstream = book_bounds(
         filters.get("window_days"),
         filters.get("window_start"),
         filters.get("window_end"),
+        latest,
     )
     page = max(1, int(filters.get("page") or 1))
     size = coerce_page_size(int(filters.get("page_size") or 25))
@@ -633,6 +745,14 @@ def _execute_page(filters: dict, export: bool) -> tuple[list[dict], int, int, in
         exceptions_only=bool(filters.get("exceptions_only")),
         pipeline_gap_only=bool(filters.get("pipeline_gap_only")),
         exact_id=filters.get("exact_id"),
+        detail_q=filters.get("detail_q"),
+        detail_q_field=filters.get("detail_q_field"),
+        detail_oem=filters.get("detail_oem"),
+        detail_finance_type=filters.get("detail_finance_type"),
+        detail_financial_account=filters.get("detail_financial_account"),
+        detail_reporting_status=filters.get("detail_reporting_status"),
+        mapping_status=filters.get("mapping_status"),
+        detail_mapping_status=filters.get("detail_mapping_status"),
     )
     sql = built["export_sql"] if export else built["page_sql"]
     cache_key = (bool(export), sql)

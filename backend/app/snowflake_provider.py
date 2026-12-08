@@ -1,9 +1,11 @@
 """Read-only Snowflake access.
 
 Local development follows Daylight: Microsoft SSO through externalbrowser.
-The process keeps one connection. A completed SSO is stored with the
-connector's temporary-credential cache and reused. A later request does not
-call connect() again unless that connection is dead.
+The process keeps one connection and a heartbeat, so a later dashboard click
+does not sign in again. A completed SSO is stored with the connector's
+temporary-credential cache and reused. connect() runs again only when that
+connection is dead. When a browser round-trip is still required, the
+confirmation page closes itself and the window is not activated.
 A private-key path switches to JWT, which is how Daylight runs on Fargate.
 Passwords are not read from source. Unverified SQL files are never executed.
 A failed live query is recorded and is not replaced with the mock snapshot.
@@ -11,6 +13,8 @@ A failed live query is recorded and is not replaced with the mock snapshot.
 
 from __future__ import annotations
 
+import ctypes
+import json
 import os
 import re
 import threading
@@ -238,6 +242,82 @@ class _Session:
         return getattr(self._connection, name)
 
 
+def sso_finished_page() -> str:
+    """Blank page the connector returns after SSO. The script closes that tab."""
+    return (
+        "<!DOCTYPE html><html><head><meta charset=\"UTF-8\"/>"
+        "<link rel=\"icon\" href=\"data:,\">"
+        "<title>Signed in</title>"
+        "<script>window.open('','_self');window.close();</script>"
+        "</head><body></body></html>"
+    )
+
+
+_ORIGINAL_OPEN_NEW = None
+
+
+def _open_with_shell(url: str) -> bool:
+    shell32 = ctypes.windll.shell32
+    shell32.ShellExecuteW.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_wchar_p,
+        ctypes.c_wchar_p,
+        ctypes.c_wchar_p,
+        ctypes.c_wchar_p,
+        ctypes.c_int,
+    ]
+    shell32.ShellExecuteW.restype = ctypes.c_void_p
+    # SW_SHOWNOACTIVATE: the redirect must load, but the window must not take focus.
+    opened = shell32.ShellExecuteW(None, "open", url, None, None, 4)
+    return int(opened or 0) > 32
+
+
+def _open_sso_without_focus(url: str) -> bool:
+    """Open the identity-provider URL without activating a browser window."""
+    if os.name == "nt" and _open_with_shell(url):
+        return True
+    opener = _ORIGINAL_OPEN_NEW
+    if opener is None:
+        import webbrowser
+
+        return webbrowser.open(url, new=1, autoraise=False)
+    return opener(url)
+
+
+def _quiet_saml_page(self, conn, data, socket_client) -> None:
+    """Accept the SSO redirect and answer with a page that closes itself."""
+    if not self._process_get(data) and not self._process_post(conn, data):
+        return
+    if self._origin:
+        body = json.dumps({"consent": self.consent_cache_id_token})
+        header = [
+            "HTTP/1.1 200 OK",
+            "Content-Type: text/html",
+            f"Access-Control-Allow-Origin: {self._origin}",
+            "Vary: Accept-Encoding, Origin",
+        ]
+    else:
+        body = sso_finished_page()
+        header = ["HTTP/1.1 200 OK", "Content-Type: text/html"]
+    payload = body.encode("utf-8")
+    header.append(f"Content-Length: {len(payload)}")
+    socket_client.sendall("\r\n".join(header + ["", body]).encode("utf-8"))
+
+
+def _install_quiet_sso() -> None:
+    """Keep the connector from leaving its confirmation page in front of the user."""
+    global _ORIGINAL_OPEN_NEW
+    import webbrowser
+    from snowflake.connector.auth.webbrowser import AuthByWebBrowser
+
+    if getattr(_install_quiet_sso, "done", False):
+        return
+    _ORIGINAL_OPEN_NEW = webbrowser.open_new
+    webbrowser.open_new = _open_sso_without_focus
+    AuthByWebBrowser._process_receive_saml_token = _quiet_saml_page
+    _install_quiet_sso.done = True
+
+
 def _open_connection():
     import snowflake.connector
 
@@ -252,6 +332,7 @@ def _open_connection():
         "database": config["database"],
         "login_timeout": 120,
         "network_timeout": 180,
+        "client_session_keep_alive": True,
         "session_parameters": {
             "QUERY_TAG": "fleet-intelligence-readonly",
             "STATEMENT_TIMEOUT_IN_SECONDS": 180,
@@ -269,6 +350,7 @@ def _open_connection():
         kwargs["authenticator"] = "externalbrowser"
         kwargs["client_request_mfa_token"] = True
         kwargs["client_store_temporary_credential"] = True
+        _install_quiet_sso()
     return snowflake.connector.connect(**kwargs)
 
 

@@ -13,49 +13,102 @@ import threading
 from datetime import date, datetime, timezone
 
 from app.live_book import (
+    book_bounds,
+    cached_latest_day,
     detail_row,
-    like_pattern,
     page_payload,
     pytest_skips_books,
+    read_max_date,
     run_fetch,
     sql_date,
     sql_str,
-    window_pair,
 )
 from app.live_detail import coerce_page_size
+from app.search_filters import (
+    MULTI_SEP,
+    equality_clause,
+    identity_order,
+    order_with_exact_rank,
+    prefixed_order,
+    search_clause,
+    search_rank_sql,
+)
 
 _LOCK = threading.Lock()
 _CACHE: dict[tuple, dict] = {}
+_LATEST: dict[str, date | None] = {}
 NO_OEM = "No manufacturer"
 DESIGN = "SUNPOWER_DATAWAREHOUSE.PUBLIC_SSM_GOODLEAP.PUBLIC_SYSTEM_DESIGN"
 PRODUCTION = "SUNPOWER_DATAWAREHOUSE.PUBLIC_SSM_GOODLEAP.PUBLIC_PRODUCTION_DATA"
 
 
-def _where(finance_type: str | None, financial_account: str | None, oem: str | None, exact_id: str | None, q: str | None) -> str:
+def latest_sql(today: date) -> str:
+    return f"""
+        SELECT MAX(production_date)
+        FROM {PRODUCTION}
+        WHERE energy_produced_kwh IS NOT NULL
+          AND production_date < {sql_date(today)}
+          AND site_id IN (SELECT site_id FROM {DESIGN})
+    """
+
+
+def latest_complete_day(today: date | None = None, force: bool = False) -> date | None:
+    day = today or date.today()
+    return cached_latest_day(_LOCK, _LATEST, day, force, lambda: read_max_date(latest_sql(day)))
+
+
+def _where(
+    finance_type: str | None,
+    financial_account: str | None,
+    oem: str | None,
+    exact_id: str | None,
+    q: str | None,
+    detail_q: str | None = None,
+    detail_q_field: str | None = None,
+    detail_oem: str | None = None,
+    detail_finance_type: str | None = None,
+    detail_financial_account: str | None = None,
+) -> str:
     parts = ["site_id IS NOT NULL"]
     if finance_type == "(blank)":
         parts.append("contract_type IS NULL")
-    elif finance_type:
+    elif finance_type and MULTI_SEP not in finance_type:
         parts.append(f"contract_type = {sql_str(finance_type)}")
-    if financial_account:
+    elif finance_type:
+        clause = equality_clause("contract_type", finance_type, "contract_type IS NULL")
+        if clause:
+            parts.append(clause)
+    if financial_account and MULTI_SEP not in financial_account:
         parts.append(f"finance_account_id = {sql_str(financial_account)}")
+    elif financial_account:
+        clause = equality_clause("finance_account_id", financial_account)
+        if clause:
+            parts.append(clause)
     if oem == NO_OEM:
         parts.append("manufacturer IS NULL")
-    elif oem:
+    elif oem and MULTI_SEP not in oem:
         parts.append(f"manufacturer = {sql_str(oem)}")
+    elif oem:
+        clause = equality_clause("manufacturer", oem, "manufacturer IS NULL")
+        if clause:
+            parts.append(clause)
     if exact_id:
         ident = sql_str(exact_id)
         parts.append(f"(site_id = {ident} OR finance_account_id = {ident})")
-    if q and q.strip():
-        pattern = like_pattern(q.strip())
-        parts.append(
-            "("
-            f"site_id ILIKE {pattern} ESCAPE '\\' OR "
-            f"finance_account_id ILIKE {pattern} ESCAPE '\\' OR "
-            f"manufacturer ILIKE {pattern} ESCAPE '\\' OR "
-            f"contract_type ILIKE {pattern} ESCAPE '\\'"
-            ")"
-        )
+    for text in (q, detail_q):
+        predicate, _rank = search_clause("goodleap", text)
+        if predicate:
+            parts.append(predicate)
+    del detail_q_field
+    oem_clause = equality_clause("manufacturer", detail_oem, "manufacturer IS NULL")
+    if oem_clause:
+        parts.append(oem_clause)
+    finance_clause = equality_clause("contract_type", detail_finance_type, "contract_type IS NULL")
+    if finance_clause:
+        parts.append(finance_clause)
+    account_clause = equality_clause("finance_account_id", detail_financial_account)
+    if account_clause:
+        parts.append(account_clause)
     return " AND ".join(parts)
 
 
@@ -124,10 +177,34 @@ def build_detail_sql(
     financial_account: str | None = None,
     oem: str | None = None,
     exact_id: str | None = None,
+    detail_q: str | None = None,
+    detail_q_field: str | None = None,
+    detail_oem: str | None = None,
+    detail_finance_type: str | None = None,
+    detail_financial_account: str | None = None,
+    sort: str | None = None,
+    sort_dir: str | None = None,
 ) -> str:
     size = int(limit) if int(limit) == 5000 else coerce_page_size(int(limit))
     skip = max(0, int(offset))
-    where = _where(finance_type, financial_account, oem, exact_id, q)
+    where = _where(
+        finance_type,
+        financial_account,
+        oem,
+        exact_id,
+        q,
+        detail_q,
+        detail_q_field,
+        detail_oem,
+        detail_finance_type,
+        detail_financial_account,
+    )
+    base_order = identity_order("site_id", sort, sort_dir, {"system_id", "site_id"})
+    order = order_with_exact_rank(base_order, search_rank_sql("goodleap", detail_q or q))
+    final_order = order_with_exact_rank(
+        prefixed_order(base_order, "detail_page."),
+        search_rank_sql("goodleap", detail_q or q, "detail_page."),
+    )
     return f"""
         WITH pop AS (
           SELECT site_id,
@@ -143,7 +220,7 @@ def build_detail_sql(
         ),
         detail_page AS (
           SELECT * FROM pop
-          ORDER BY site_id
+          ORDER BY {order}
           LIMIT {size} OFFSET {skip}
         ),
         upstream AS (
@@ -164,7 +241,7 @@ def build_detail_sql(
         FROM detail_page
         CROSS JOIN counted
         LEFT JOIN upstream ON upstream.site_id = detail_page.site_id
-        ORDER BY detail_page.site_id"""
+        ORDER BY {final_order}"""
 
 
 def _fetch(start: str, end: str, finance_type: str | None, financial_account: str | None) -> dict:
@@ -219,12 +296,14 @@ def _fetch(start: str, end: str, finance_type: str | None, financial_account: st
 
 
 def load_facts(window_days=None, window_start=None, window_end=None, finance_type=None, financial_account=None, force=False) -> dict:
-    start, end = window_pair(window_days, window_start, window_end)
+    latest = latest_complete_day(force=force)
+    start, end, _supported = book_bounds(window_days, window_start, window_end, latest)
     key = (start.isoformat(), end.isoformat(), finance_type or "", financial_account or "")
     with _LOCK:
         if key in _CACHE and not force:
             return dict(_CACHE[key])
         fetched = _fetch(*key)
+        fetched["latest_available_on"] = latest.isoformat() if latest else None
         _CACHE[key] = fetched
         return dict(fetched)
 
@@ -241,7 +320,8 @@ def _iso(value) -> str | None:
 def fetch_page(**filters) -> dict:
     if pytest_skips_books():
         raise RuntimeError("Snowflake detail query is not run under pytest.")
-    start, end = window_pair(filters.get("window_days"), filters.get("window_start"), filters.get("window_end"))
+    latest = latest_complete_day()
+    start, end, _supported = book_bounds(filters.get("window_days"), filters.get("window_start"), filters.get("window_end"), latest)
     page = max(1, int(filters.get("page") or 1))
     size = coerce_page_size(int(filters.get("page_size") or 25))
     limit = 5000 if filters.get("_export") else size
@@ -256,6 +336,13 @@ def fetch_page(**filters) -> dict:
         financial_account=filters.get("financial_account"),
         oem=filters.get("oem"),
         exact_id=filters.get("exact_id"),
+        detail_q=filters.get("detail_q"),
+        detail_q_field=filters.get("detail_q_field"),
+        detail_oem=filters.get("detail_oem"),
+        detail_finance_type=filters.get("detail_finance_type"),
+        detail_financial_account=filters.get("detail_financial_account"),
+        sort=filters.get("sort"),
+        sort_dir=filters.get("sort_dir"),
     )
     def query(cursor):
         cursor.execute(sql)

@@ -10,10 +10,12 @@ import os
 import threading
 from datetime import date, datetime, timedelta, timezone
 
+from app.recovery_live import overview_recovery
 from app.snowflake_provider import connect_or_raise, mark_error, mark_success, session_config
 
 _LOCK = threading.Lock()
 _CACHE: dict[tuple[str, str], dict] = {}
+_LATEST: dict[str, date | None] = {}
 
 WINDOW_START = "2026-11-22"
 WINDOW_END = "2026-11-28"
@@ -21,20 +23,78 @@ DAY_WINDOWS = {3, 7, 14, 21, 30, 60, 90}
 MAPPING_GAP = "No live meter row"
 
 
+def confirmed_pipeline_gap(upstream_serial: str, intervals: str) -> str:
+    """Matched upstream interval and missing downstream intervals for that window.
+
+    Missing upstream telemetry is not a gap. Downstream intervals without the
+    upstream interval are not a gap. The dashboard count uses this predicate
+    with the monitor serial and actual_intervals_7day aliases.
+    """
+    return f"{upstream_serial} IS NOT NULL AND COALESCE({intervals}, 0) = 0"
+
+
 def resolve_reporting_window(
     window_days: int | None,
     window_start: date | None,
     window_end: date | None,
+    latest_complete: date | None = None,
+    today: date | None = None,
 ) -> tuple[date, date, bool]:
-    """Inclusive production dates. Downstream is only the validated 7-day cut."""
+    """Inclusive production dates. Downstream is only the validated 7-day cut.
+
+    Preset windows end on the latest complete telemetry day when one is supplied.
+    A day that is still today is incomplete and is not used. No earlier day is
+    invented when that is the only observation. WINDOW_END remains the fallback
+    and the only period where the rolling downstream metric is valid.
+    """
     if window_start and window_end:
         start, end = window_start, window_end
     else:
         days = window_days if window_days in DAY_WINDOWS else 7
-        end = date.fromisoformat(WINDOW_END)
+        end = latest_complete
+        if today is not None and end is not None and end >= today:
+            end = None
+        if end is None:
+            end = date.fromisoformat(WINDOW_END)
         start = end - timedelta(days=days - 1)
     downstream = start.isoformat() == WINDOW_START and end.isoformat() == WINDOW_END
     return start, end, downstream
+
+
+def latest_sql(today: date) -> str:
+    """Latest Sunnova production day before today. Today stays out because it is incomplete."""
+    bound = today.isoformat()
+    if len(bound) != 10 or bound[4] != "-" or bound[7] != "-":
+        raise ValueError("Reporting period dates must be YYYY-MM-DD.")
+    return f"""
+        WITH monitors AS (
+          SELECT mon.serial_number AS meter_serial_number
+          FROM SUNPOWER_DATAWAREHOUSE.PUBLIC_SSM_SALESFORCE.V_FIN_SERV_FINANCIAL_ACCOUNT_C fin
+          JOIN SUNPOWER_DATAWAREHOUSE.PUBLIC_SSM_SALESFORCE.V_ASSET parent
+            ON fin.fin_serv_source_system_id_c = parent.dm_sunnova_sf_id_c
+          JOIN SUNPOWER_DATAWAREHOUSE.PUBLIC_SSM_SALESFORCE.V_ASSET mon
+            ON parent.id = mon.parent_id
+           AND mon.asset_type_c = 'Equipment - Monitor'
+           AND mon.status = 'Installed'
+           AND mon.serial_number IS NOT NULL
+          WHERE fin.is_deleted = FALSE
+            AND parent.status = 'In Service'
+            AND fin.originator_formula_c = 'Sunnova'
+        )
+        SELECT MAX(p.production_date)
+        FROM PRD_RPT.PDR.PRODUCTION_DAILY_SYS p
+        WHERE p._fivetran_deleted = FALSE
+          AND p.interval_count > 0
+          AND p.production_date < DATE '{bound}'
+          AND p.meter_serial_number IN (SELECT meter_serial_number FROM monitors)
+    """
+
+
+def latest_complete_day(today: date | None = None, force: bool = False) -> date | None:
+    from app.live_book import cached_latest_day, read_max_date
+
+    day = today or date.today()
+    return cached_latest_day(_LOCK, _LATEST, day, force, lambda: read_max_date(latest_sql(day)))
 
 
 def live_enabled() -> bool:
@@ -222,11 +282,15 @@ def load_facts(
     window_end: date | None = None,
     force: bool = False,
 ) -> dict:
-    start, end, supported = resolve_reporting_window(window_days, window_start, window_end)
+    from app.live_book import book_bounds
+
+    latest = latest_complete_day(force=force)
+    start, end, supported = book_bounds(window_days, window_start, window_end, latest)
     facts = dict(snapshot(force=force, start=start, end=end))
     facts["downstream_supported"] = supported
     facts["window_start"] = start.isoformat()
     facts["window_end"] = end.isoformat()
+    facts["latest_available_on"] = latest.isoformat() if latest else None
     if not supported:
         facts["downstream"] = None
         facts["upstream_only"] = None
@@ -264,6 +328,56 @@ def _match_oem(facts: dict, oem: str) -> tuple[str, int, int] | None:
         if str(name).casefold() == needle:
             return str(name), int(monitors), int(recent)
     return None
+
+
+def _oem_or_block(facts: dict, terms: list[str]) -> dict:
+    """OR of OEM partitions in this book. Downstream is not split, so it stays unavailable."""
+    found = []
+    for term in terms:
+        match = _match_oem(facts, term)
+        if match:
+            found.append(match)
+    if not found:
+        label, configured, upstream = ", ".join(terms), 0, 0
+        rows = []
+        caption = "These OEM values are not in the Snowflake cut."
+    else:
+        label = ", ".join(name for name, _monitors, _recent in found)
+        configured = sum(monitors for _name, monitors, _recent in found)
+        upstream = sum(recent for _name, _monitors, recent in found)
+        names = {name for name, _monitors, _recent in found}
+        rows = [row for row in _oem_rows(facts) if row["key"] in names]
+        caption = "Downstream is not split by OEM. Exceptions are not combined across OEM values."
+    unmapped = sum(row["expected"] for row in rows if row["key"] == MAPPING_GAP)
+    block = _oem_block(facts, label if found else terms[0])
+    block["kpis"]["label"] = label
+    block["kpis"]["expected"] = configured
+    block["kpis"]["input_present"] = upstream
+    block["kpis"]["input_absent"] = configured - upstream
+    block["kpis"]["input_of_expected"] = _rate(upstream, configured)
+    block["kpis"]["snowflake_unknown"] = configured
+    block["kpis"]["unmapped"] = unmapped
+    block["kpis"]["reporting_rate"] = None
+    block["kpis"]["downstream_status"] = "not_split"
+    block["stages"] = [
+        {"key": "expected", "label": "Configured", "value": configured, "unknown": 0, "not_applicable": 0},
+        {"key": "input", "label": "Upstream", "value": upstream, "unknown": 0, "not_applicable": 0},
+    ]
+    block["status_distribution"] = [
+        {"status": "UPSTREAM", "count": upstream},
+        {"status": "NO_INTERVAL", "count": configured - upstream},
+    ]
+    block["status_caption"] = caption
+    block["groups"] = rows
+    block["oems"] = rows
+    block["freshness"] = [
+        {"bucket": "Interval in window", "count": upstream},
+        {"bucket": "No interval in window", "count": configured - upstream},
+    ]
+    block["exceptions"] = []
+    block["exception_count"] = None
+    block["exception_note"] = caption
+    return block
 
 
 def _oem_block(facts: dict, oem: str) -> dict:
@@ -520,19 +634,6 @@ def _empty_commercial() -> dict:
     }
 
 
-def _recovery(population: str, label: str) -> dict:
-    return {
-        "population": population,
-        "label": label,
-        "expected": 0,
-        "opportunities": 0,
-        "counts": {"backend": 0, "remote": 0, "truck_roll": 0, "needs_investigation": 0},
-        "verified_restores": 0,
-        "provisional": True,
-        "data_mode": "live",
-    }
-
-
 def _period_options() -> list[dict]:
     return [
         {"value": "3", "label": "Last 3 days"},
@@ -553,15 +654,23 @@ def overview_payload(
     window_start: date | None = None,
     window_end: date | None = None,
 ) -> dict:
+    from app.search_filters import unpack_terms
+
     facts = load_facts(window_days, window_start, window_end)
     active = population if population in ("residential", "commercial") else "residential"
-    selected = oem.strip() if oem and oem.strip() else None
-    residential = _block(facts, "residential", selected)
+    terms = unpack_terms(oem)
     commercial = _empty_commercial()
     from app.live_exceptions import apply_exceptions
 
-    apply_exceptions(residential, facts, selected)
-    apply_exceptions(commercial, facts, None)
+    if len(terms) > 1:
+        residential = _oem_or_block(facts, terms)
+        selected = ", ".join(terms)
+        apply_exceptions(commercial, facts, None)
+    else:
+        selected = terms[0] if terms else None
+        residential = _block(facts, "residential", selected)
+        apply_exceptions(residential, facts, selected)
+        apply_exceptions(commercial, facts, None)
     start = facts["window_start"]
     end = facts["window_end"]
     supported = bool(facts["downstream_supported"])
@@ -587,6 +696,7 @@ def overview_payload(
         "mock": False,
         "as_of": end,
         "snapshot_at": facts["queried_at"],
+        "latest_available_on": facts.get("latest_available_on"),
         "snapshot_label": f"Snowflake Sunnova monitors, {start} to {end}",
         "reporting_period": {
             "start": start,
@@ -613,14 +723,7 @@ def overview_payload(
         "residential": residential,
         "commercial": commercial,
         "active": residential if active == "residential" else commercial,
-        "recovery": {
-            "provisional": True,
-            "data_mode": "live",
-            "rule": "Not queried.",
-            "disclaimer": "Recovery classes were not read from Snowflake.",
-            "residential": _recovery("residential", "Sunnova dataloggers"),
-            "commercial": _recovery("commercial", "Commercial sites"),
-        },
+        "recovery": overview_recovery(facts, oem, book="sunnova"),
         "options": {
             "originators": ["Sunnova"],
             "oems": [name for name, _, _ in facts["oems"] if name != MAPPING_GAP],
@@ -787,6 +890,8 @@ def kpi_payload(
         "provisional": False,
         "disclaimer": "Both rates use the configured Sunnova monitor count. Commercial sites were not queried.",
         "rule": residential["definition"],
+        "snapshot_at": facts.get("queried_at"),
+        "latest_available_on": facts.get("latest_available_on"),
         "reporting_period": {
             "start": facts["window_start"],
             "end": facts["window_end"],

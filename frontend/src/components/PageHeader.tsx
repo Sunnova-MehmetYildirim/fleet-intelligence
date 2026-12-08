@@ -1,11 +1,15 @@
 import { Calendar, ChevronDown, Download, RefreshCw } from "lucide-react";
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { NavLink, useLocation } from "react-router-dom";
+import { PortfolioNote, PortfolioSelector } from "@/components/PortfolioSelector";
+import { portfolioLabel } from "@/lib/portfolios";
+import { segmentSearch } from "@/lib/segments";
 import { UserMenu } from "@/components/UserMenu";
 import { Button } from "@/components/ui/button";
 import { useApp } from "@/context";
 import { useFilterControls } from "@/lib/useFilters";
-import type { FilterState } from "@/lib/filters";
+import { filterConflict, packTerms, unpackTerms, type FilterState } from "@/lib/filters";
+import { STATUS_LABEL } from "@/lib/format";
 import { periodLabel, REPORTING_PERIODS, selectedPeriod, type ReportingPeriod } from "@/lib/reportingPeriod";
 import { cn } from "@/lib/utils";
 
@@ -22,18 +26,36 @@ export function PageHeader({
   toolbar,
   dense = false,
   tabs = true,
+  population,
+  rates = false,
+  portfolioSelector = false,
 }: {
   onExport: () => void;
   toolbar?: ReactNode;
   dense?: boolean;
   tabs?: boolean;
+  population?: "residential" | "commercial" | "all";
+  rates?: boolean;
+  portfolioSelector?: boolean;
 }) {
   const { refresh } = useApp();
   const location = useLocation();
+  const { filters } = useFilterControls();
+  const scope = population ?? scopeFromPath(location.pathname, location.search);
+  const perBook = location.pathname === "/" || (location.pathname === "/residential" && !filters.originator);
+  const keepOriginator = location.pathname === "/commercial";
+  const conflict = filterConflict(filters, scope, { rates: rates || scopeRates(location.pathname), perBook, keepOriginator });
+  const activePortfolio = portfolioLabel(filters.originator);
+  const separateBooks = perBook && unpackTerms(filters.originator).length > 1;
   return (
     <header className={dense ? "mb-0.5" : "mb-2"}>
       <div className="flex flex-wrap items-center gap-3">
-        <h1 className="shrink-0 text-lg font-semibold text-[var(--text)]">Production Telemetry Dashboard</h1>
+        <div className="shrink-0">
+          <h1 className="text-lg font-semibold text-[var(--text)]">Production Telemetry Dashboard</h1>
+          {portfolioSelector ? (
+            <p data-testid="active-portfolio" className="text-[13px] text-[var(--muted)]">{activePortfolio}</p>
+          ) : null}
+        </div>
         {toolbar ? (
           <div className="min-w-[18rem] flex-1">
             <div className="mx-auto w-full max-w-xl">{toolbar}</div>
@@ -45,7 +67,7 @@ export function PageHeader({
           <button type="button" aria-label="Refresh snapshot" onClick={refresh} className="rounded-lg border border-[var(--line)] p-2">
             <RefreshCw className="h-4 w-4" />
           </button>
-          <Button onClick={onExport}>
+          <Button onClick={onExport} disabled={Boolean(conflict) || separateBooks} title={separateBooks ? "Export one portfolio at a time. Rates are not combined." : undefined}>
             <Download className="h-4 w-4" />
             Export
           </Button>
@@ -57,7 +79,7 @@ export function PageHeader({
           ? TABS.map((tab) => (
               <NavLink
                 key={tab.to}
-                to={{ pathname: tab.to, search: location.search }}
+                to={{ pathname: tab.to, search: segmentSearch(location.search, tab.to === "/" ? "overview" : tab.to === "/commercial" ? "commercial" : "residential") }}
                 end={tab.end}
                 className={({ isActive }) =>
                   cn(
@@ -72,47 +94,95 @@ export function PageHeader({
               </NavLink>
             ))
           : null}
+        {portfolioSelector ? <PortfolioSelector /> : null}
         <ReportingPeriodControl />
       </div>
+      <PortfolioNote />
       <ActiveFilters />
+      {conflict ? (
+        <p role="alert" className="mt-1 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950">
+          {conflict}
+        </p>
+      ) : null}
     </header>
   );
 }
 
+function scopeFromPath(pathname: string, search: string): "residential" | "commercial" | "all" {
+  if (pathname === "/commercial") return "commercial";
+  if (pathname === "/" || pathname === "/residential") return "residential";
+  const requested = new URLSearchParams(search).get("population");
+  if (requested === "residential" || requested === "commercial") return requested;
+  return "all";
+}
+
+function scopeRates(pathname: string) {
+  return pathname === "/" || pathname === "/kpi-performance" || pathname === "/recovery" || pathname === "/gaps";
+}
+
 const FILTER_LABELS: Partial<Record<keyof FilterState, string>> = {
-  originator: "Originator",
+  originator: "Portfolio",
   oem: "OEM",
   financial_account: "Financial account",
   finance_type: "Finance type",
   fund: "Fund",
-  reporting_status: "Status",
+  fleet_type: "Fleet type",
+  recovery_type: "Recovery type",
+  state: "State",
+  postal_code: "ZIP",
+  data_availability: "Data availability",
+  last_reported: "Last reported",
+  reporting_status: "Reporting status",
+  mapping_status: "Mapping status",
   q: "Search",
 };
 
+const RECOVERY_LABELS: Record<string, string> = {
+  backend: "Backend Fix",
+  remote: "Remote Recovery",
+  truck_roll: "Truck Roll Candidate",
+  needs_investigation: "Investigation",
+};
+
+const MAPPING_LABELS: Record<string, string> = {
+  mapped: "Mapped",
+  unmapped: "Unmapped",
+};
+
+function chipText(key: keyof FilterState, value: string) {
+  if (key === "reporting_status") return STATUS_LABEL[value] || value;
+  if (key === "recovery_type") return RECOVERY_LABELS[value] || value;
+  if (key === "mapping_status") return MAPPING_LABELS[value] || value;
+  if (key === "fleet_type") return value === "commercial" ? "Commercial" : value === "residential" ? "Residential" : value;
+  return value;
+}
+
 function ActiveFilters() {
   const { filters, onChange } = useFilterControls();
-  const chips = (Object.keys(FILTER_LABELS) as (keyof FilterState)[])
-    .filter((key) => filters[key])
-    .map((key) => ({ key, label: FILTER_LABELS[key] || key, value: filters[key] }));
+  const { pathname } = useLocation();
+  const chips = (Object.keys(FILTER_LABELS) as (keyof FilterState)[]).flatMap((key) => {
+    if (pathname === "/commercial" && key === "originator") return [];
+    return unpackTerms(filters[key]).map((value) => ({ key, value, label: FILTER_LABELS[key] || key }));
+  });
   if (!chips.length) return null;
   return (
     <div className="mt-1 flex flex-wrap items-center gap-1">
       <span className="text-[12px] text-[var(--muted)]">Active filters</span>
       {chips.map((chip) => (
         <button
-          key={chip.key}
+          key={`${chip.key}:${chip.value}`}
           type="button"
-          onClick={() => onChange(chip.key, "")}
+          onClick={() => onChange(chip.key, packTerms(unpackTerms(filters[chip.key]).filter((value) => value !== chip.value)))}
           className="rounded-full border border-[var(--line)] bg-[var(--card)] px-2 py-0.5 text-[12px] text-[var(--text)]"
         >
-          {chip.label}: {chip.value} ×
+          {chip.label}: {chipText(chip.key, chip.value)} ×
         </button>
       ))}
     </div>
   );
 }
 
-function ReportingPeriodControl() {
+export function ReportingPeriodControl() {
   const { filters, setPeriod } = useFilterControls();
   const value = selectedPeriod(filters.window);
   const label = periodLabel(filters);

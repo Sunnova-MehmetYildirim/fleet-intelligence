@@ -209,6 +209,103 @@ def test_live_overview_does_not_fall_back_to_mock(client, monkeypatch):
     assert client.get("/api/health").json()["data_mode"] == "live"
 
 
+def test_live_refresh_drops_cached_snapshots_and_rereads(client, monkeypatch):
+    monkeypatch.setenv("SNOWFLAKE_LIVE", "true")
+    from app.live_goodleap import _CACHE as goodleap_cache
+    from app.live_goodleap import _LATEST as goodleap_latest
+    from app.live_posigen import _CACHE as posigen_cache
+    from app.live_posigen import _LATEST as posigen_latest
+    from app.live_sunnova import _CACHE as sunnova_cache
+    from app.live_sunnova import _LATEST as sunnova_latest
+    from app.live_sunpower import _CACHE as sunpower_cache
+    from app.live_sunpower import _LATEST as sunpower_latest
+
+    calls = {"n": 0}
+
+    def facts(force=False, start=None, end=None, **_kwargs):
+        calls["n"] += 1
+        return {
+            "queried_at": "2026-12-03T15:00:00+00:00",
+            "configured": 449180,
+            "upstream": 260347,
+            "downstream": 260778,
+            "upstream_only": 77,
+            "downstream_only": 508,
+            "multi_serial": 242,
+            "finance": [("Lease", 149267)],
+            "oems": [("Enphase", 212752, 189188)],
+            "account": "hidden",
+            "user": "hidden",
+            "role": "SUNPOWER_ANALYST",
+            "warehouse": "SUNPOWER_HUMAN_USAGE",
+        }
+
+    monkeypatch.setattr("app.live_sunnova.snapshot", facts)
+    sunnova_cache[("2026-11-22", "2026-11-28")] = {"configured": 8, "queried_at": "2026-11-27T16:00:00-06:00"}
+    sunpower_cache[("2026-11-22", "2026-11-28", "", "")] = {"configured": 8}
+    goodleap_cache[("2026-11-22", "2026-11-28", "", "")] = {"configured": 8}
+    posigen_cache[("2026-11-22", "2026-11-28", "", "")] = {"configured": 8}
+    sunnova_latest["2026-12-03"] = None
+    sunpower_latest["2026-12-03"] = None
+    goodleap_latest["2026-12-03"] = None
+    posigen_latest["2026-12-03"] = None
+    try:
+        cleared = client.post("/api/snowflake/refresh")
+        assert cleared.status_code == 200
+        assert cleared.json()["data_mode"] == "live"
+        assert cleared.json()["refreshed"] is True
+        assert "SYS-SN-001" not in cleared.text
+        assert "FA-SN-001" not in cleared.text
+        assert sunnova_cache == {}
+        assert sunpower_cache == {}
+        assert goodleap_cache == {}
+        assert posigen_cache == {}
+        assert sunnova_latest == {}
+        assert sunpower_latest == {}
+        assert goodleap_latest == {}
+        assert posigen_latest == {}
+
+        first = client.get("/api/overview", params={"originator": "Sunnova", "window_days": 7})
+        assert first.status_code == 200
+        assert first.json()["active"]["kpis"]["expected"] == 449180
+        assert first.json()["reporting_period"]["start"] == "2026-11-22"
+        assert first.json()["reporting_period"]["end"] == "2026-11-28"
+        assert "SYS-SN-001" not in first.text
+        assert calls["n"] == 1
+
+        again = client.post("/api/snowflake/refresh")
+        assert again.json()["refreshed"] is True
+        second = client.get("/api/overview", params={"originator": "Sunnova", "window_days": 7})
+        assert second.status_code == 200
+        assert second.json()["reporting_period"]["end"] == "2026-11-28"
+        assert "SYS-SN-001" not in second.text
+        assert calls["n"] == 2
+    finally:
+        sunnova_cache.clear()
+        sunpower_cache.clear()
+        goodleap_cache.clear()
+        posigen_cache.clear()
+        sunnova_latest.clear()
+        sunpower_latest.clear()
+        goodleap_latest.clear()
+        posigen_latest.clear()
+
+
+def test_failed_live_read_after_refresh_is_not_the_mock_catalog(client, monkeypatch):
+    monkeypatch.setenv("SNOWFLAKE_LIVE", "true")
+
+    def boom(*_args, **_kwargs):
+        raise ConnectionError("sso required")
+
+    monkeypatch.setattr("app.live_sunnova.snapshot", boom)
+    client.post("/api/snowflake/refresh")
+    response = client.get("/api/overview", params={"originator": "Sunnova", "window_days": 7})
+    assert response.status_code == 503
+    assert "SYS-SN-001" not in response.text
+    assert "FA-SN-001" not in response.text
+    assert "2026-11-27T16:00:00" not in response.text
+
+
 def test_snowflake_connection_failure_keeps_the_app_up(client, monkeypatch):
     monkeypatch.setenv("SNOWFLAKE_ENABLED", "true")
     monkeypatch.setenv("SNOWFLAKE_ACCOUNT", "not-a-real-account")

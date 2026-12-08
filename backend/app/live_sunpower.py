@@ -12,45 +12,101 @@ import threading
 from datetime import date, datetime, timezone
 
 from app.live_book import (
+    book_bounds,
+    cached_latest_day,
     detail_row,
-    like_pattern,
     page_payload,
     pytest_skips_books,
+    read_max_date,
     run_fetch,
     sql_date,
     sql_str,
     unavailable_page,
-    window_pair,
+)
+from app.search_filters import (
+    MULTI_SEP,
+    equality_clause,
+    identity_order,
+    order_with_exact_rank,
+    prefixed_order,
+    search_clause,
+    search_rank_sql,
 )
 from app.live_detail import coerce_page_size
 
 _LOCK = threading.Lock()
 _CACHE: dict[tuple, dict] = {}
+_LATEST: dict[str, date | None] = {}
 NO_OEM = "No OEM on SP fact"
 
 
-def _population_where(finance_type: str | None, financial_account: str | None, exact_id: str | None, q: str | None) -> str:
+def _calendar_days(column: str, start: date, end: date) -> str:
+    """date is TIMESTAMP_NTZ. Compare the calendar day so the named end day is included."""
+    return f"CAST({column} AS DATE) >= {sql_date(start)} AND CAST({column} AS DATE) <= {sql_date(end)}"
+
+
+def latest_sql(today: date) -> str:
+    return f"""
+        SELECT MAX(CAST(date AS DATE))
+        FROM SP.PUBLIC.FACTPRODMETRICS_DAILY
+        WHERE solar_energy_production_kwh IS NOT NULL
+          AND CAST(date AS DATE) < {sql_date(today)}
+          AND site_key IN (
+            SELECT site_key
+            FROM SP.PUBLIC.DIMSITE_ENERGY_CONTRACT_MDS
+            WHERE site_key IS NOT NULL
+          )
+    """
+
+
+def latest_complete_day(today: date | None = None, force: bool = False) -> date | None:
+    day = today or date.today()
+    return cached_latest_day(_LOCK, _LATEST, day, force, lambda: read_max_date(latest_sql(day)))
+
+
+def _population_where(
+    finance_type: str | None,
+    financial_account: str | None,
+    exact_id: str | None,
+    q: str | None,
+    detail_q: str | None = None,
+    detail_q_field: str | None = None,
+    detail_finance_type: str | None = None,
+    detail_financial_account: str | None = None,
+) -> str:
     parts = ["site_key IS NOT NULL"]
     if finance_type == "(blank)":
         parts.append("finance_type IS NULL")
-    elif finance_type:
+    elif finance_type and MULTI_SEP not in finance_type:
         parts.append(f"finance_type = {sql_str(finance_type)}")
-    if financial_account:
+    elif finance_type:
+        clause = equality_clause("finance_type", finance_type, "finance_type IS NULL")
+        if clause:
+            parts.append(clause)
+    if financial_account and MULTI_SEP not in financial_account:
         ident = sql_str(financial_account)
         parts.append(f"(energy_contract_id = {ident} OR contract_number = {ident})")
+    elif financial_account:
+        left = equality_clause("energy_contract_id", financial_account)
+        right = equality_clause("contract_number", financial_account)
+        if left and right:
+            parts.append(f"({left} OR {right})")
     if exact_id:
         ident = sql_str(exact_id)
         parts.append(f"(site_key = {ident} OR contract_number = {ident} OR energy_contract_id = {ident})")
-    if q and q.strip():
-        pattern = like_pattern(q.strip())
-        parts.append(
-            "("
-            f"site_key ILIKE {pattern} ESCAPE '\\' OR "
-            f"contract_number ILIKE {pattern} ESCAPE '\\' OR "
-            f"energy_contract_id ILIKE {pattern} ESCAPE '\\' OR "
-            f"finance_type ILIKE {pattern} ESCAPE '\\'"
-            ")"
-        )
+    for text in (q, detail_q):
+        predicate, _rank = search_clause("sunpower", text)
+        if predicate:
+            parts.append(predicate)
+    del detail_q_field
+    finance_clause = equality_clause("finance_type", detail_finance_type, "finance_type IS NULL")
+    if finance_clause:
+        parts.append(finance_clause)
+    if detail_financial_account:
+        left = equality_clause("energy_contract_id", detail_financial_account)
+        right = equality_clause("contract_number", detail_financial_account)
+        if left and right:
+            parts.append(f"({left} OR {right})")
     return " AND ".join(parts)
 
 
@@ -78,8 +134,7 @@ def build_aggregate_sql(start: date, end: date, finance_type: str | None = None,
         fact AS (
           SELECT DISTINCT site_key
           FROM SP.PUBLIC.FACTPRODMETRICS_DAILY
-          WHERE date >= {sql_date(start)}
-            AND date <= {sql_date(end)}
+          WHERE {_calendar_days("date", start, end)}
             AND solar_energy_production_kwh IS NOT NULL
             AND site_key IN (SELECT site_key FROM pop)
         )
@@ -97,10 +152,31 @@ def build_detail_sql(
     finance_type: str | None = None,
     financial_account: str | None = None,
     exact_id: str | None = None,
+    detail_q: str | None = None,
+    detail_q_field: str | None = None,
+    detail_finance_type: str | None = None,
+    detail_financial_account: str | None = None,
+    sort: str | None = None,
+    sort_dir: str | None = None,
 ) -> str:
     size = int(limit) if int(limit) == 5000 else coerce_page_size(int(limit))
     skip = max(0, int(offset))
-    where = _population_where(finance_type, financial_account, exact_id, q)
+    where = _population_where(
+        finance_type,
+        financial_account,
+        exact_id,
+        q,
+        detail_q,
+        detail_q_field,
+        detail_finance_type,
+        detail_financial_account,
+    )
+    base_order = identity_order("site_key", sort, sort_dir, {"system_id", "site_id"})
+    order = order_with_exact_rank(base_order, search_rank_sql("sunpower", detail_q or q))
+    final_order = order_with_exact_rank(
+        prefixed_order(base_order, "detail_page."),
+        search_rank_sql("sunpower", detail_q or q, "detail_page."),
+    )
     return f"""
         WITH pop AS (
           SELECT site_key,
@@ -116,14 +192,13 @@ def build_detail_sql(
         ),
         detail_page AS (
           SELECT * FROM pop
-          ORDER BY site_key
+          ORDER BY {order}
           LIMIT {size} OFFSET {skip}
         ),
         fact AS (
           SELECT site_key, MAX(date) AS last_measurement_on
           FROM SP.PUBLIC.FACTPRODMETRICS_DAILY
-          WHERE date >= {sql_date(start)}
-            AND date <= {sql_date(end)}
+          WHERE {_calendar_days("date", start, end)}
             AND solar_energy_production_kwh IS NOT NULL
             AND site_key IN (SELECT site_key FROM detail_page)
           GROUP BY site_key
@@ -137,7 +212,7 @@ def build_detail_sql(
         FROM detail_page
         CROSS JOIN counted
         LEFT JOIN fact ON fact.site_key = detail_page.site_key
-        ORDER BY detail_page.site_key"""
+        ORDER BY {final_order}"""
 
 
 def _fetch(start: str, end: str, finance_type: str | None, financial_account: str | None) -> dict:
@@ -202,12 +277,14 @@ def _fetch(start: str, end: str, finance_type: str | None, financial_account: st
 
 
 def load_facts(window_days=None, window_start=None, window_end=None, finance_type=None, financial_account=None, force=False) -> dict:
-    start, end = window_pair(window_days, window_start, window_end)
+    latest = latest_complete_day(force=force)
+    start, end, _supported = book_bounds(window_days, window_start, window_end, latest)
     key = (start.isoformat(), end.isoformat(), finance_type or "", financial_account or "")
     with _LOCK:
         if key in _CACHE and not force:
             return dict(_CACHE[key])
         fetched = _fetch(*key)
+        fetched["latest_available_on"] = latest.isoformat() if latest else None
         _CACHE[key] = fetched
         return dict(fetched)
 
@@ -224,13 +301,14 @@ def _iso(value) -> str | None:
 def fetch_page(**filters) -> dict:
     if pytest_skips_books():
         raise RuntimeError("Snowflake detail query is not run under pytest.")
-    if filters.get("oem"):
+    if filters.get("oem") or filters.get("detail_oem"):
         return unavailable_page(
             int(filters.get("page") or 1),
             int(filters.get("page_size") or 25),
             "Not Available. SunPower FACTPRODMETRICS_DAILY has no OEM column.",
         )
-    start, end = window_pair(filters.get("window_days"), filters.get("window_start"), filters.get("window_end"))
+    latest = latest_complete_day()
+    start, end, _supported = book_bounds(filters.get("window_days"), filters.get("window_start"), filters.get("window_end"), latest)
     page = max(1, int(filters.get("page") or 1))
     size = coerce_page_size(int(filters.get("page_size") or 25))
     offset = 0 if filters.get("_export") else (page - 1) * size
@@ -247,6 +325,12 @@ def fetch_page(**filters) -> dict:
         finance_type=filters.get("finance_type"),
         financial_account=filters.get("financial_account"),
         exact_id=filters.get("exact_id"),
+        detail_q=filters.get("detail_q"),
+        detail_q_field=filters.get("detail_q_field"),
+        detail_finance_type=filters.get("detail_finance_type"),
+        detail_financial_account=filters.get("detail_financial_account"),
+        sort=filters.get("sort"),
+        sort_dir=filters.get("sort_dir"),
     )
     def query(cursor):
         cursor.execute(sql)

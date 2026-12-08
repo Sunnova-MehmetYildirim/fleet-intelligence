@@ -10,6 +10,8 @@ import re
 from datetime import date, datetime, timezone
 
 from app.live_sunnova import WINDOW_END, WINDOW_START, resolve_reporting_window
+from app.recovery_live import overview_recovery
+from app.search_filters import unpack_terms
 from app.snowflake_provider import connect_or_raise, mark_error, mark_success, session_config
 
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -47,9 +49,70 @@ def rate(part: int | None, whole: int | None) -> float | None:
     return part / whole
 
 
-def window_pair(window_days, window_start, window_end) -> tuple[date, date]:
-    start, end, _supported = resolve_reporting_window(window_days, window_start, window_end)
+def window_pair(
+    window_days,
+    window_start,
+    window_end,
+    latest_complete: date | None = None,
+    today: date | None = None,
+) -> tuple[date, date]:
+    start, end, _supported = resolve_reporting_window(
+        window_days, window_start, window_end, latest_complete, today,
+    )
     return start, end
+
+
+def book_bounds(window_days, window_start, window_end, latest: date | None):
+    """Custom dates stay as requested. Presets end on that book's latest complete day."""
+    explicit = window_start is not None and window_end is not None
+    start, end, supported = resolve_reporting_window(
+        window_days,
+        window_start,
+        window_end,
+        None if explicit else latest,
+    )
+    return start, end, supported
+
+
+def as_calendar_date(value) -> date | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    text = str(value)[:10]
+    return date.fromisoformat(text) if _DATE.fullmatch(text) else None
+
+
+def complete_observed_day(observed: date | None, today: date) -> date | None:
+    """Today is incomplete. An earlier day is used only when the source actually has it."""
+    if observed is None or observed >= today:
+        return None
+    return observed
+
+
+def read_max_date(sql: str):
+    def query(cursor):
+        cursor.execute(sql)
+        row = cursor.fetchone()
+        return None if not row else row[0]
+
+    return run_fetch("latest telemetry date", query)
+
+
+def cached_latest_day(lock, store: dict, today: date, force: bool, read) -> date | None:
+    """One latest day per book until Refresh clears the store. Pytest does not connect."""
+    if pytest_skips_books():
+        return None
+    key = today.isoformat()
+    with lock:
+        if not force and key in store:
+            return store[key]
+    found = complete_observed_day(as_calendar_date(read()), today)
+    with lock:
+        store[key] = found
+    return found
 
 
 def session(connection):
@@ -152,9 +215,41 @@ def _oem_rows(facts: dict) -> list[dict]:
     return rows
 
 
+def _union_facts(facts: dict, terms: list[str]) -> dict:
+    """Sum OEM partitions inside one book. Downstream stays unsplit."""
+    matches = []
+    for term in terms:
+        match = next((row for row in _oem_rows(facts) if row["key"].casefold() == term.casefold()), None)
+        if match:
+            matches.append(match)
+    cloned = dict(facts)
+    cloned["downstream"] = None
+    cloned["downstream_status"] = "not_split"
+    if not matches:
+        cloned["configured"] = 0
+        cloned["upstream"] = 0 if facts.get("upstream") is not None else None
+        cloned["oems"] = []
+        cloned["unmapped"] = 0
+        cloned["label"] = ", ".join(terms)
+        cloned["note"] = "These OEM values are not in the Snowflake cut."
+        return cloned
+    cloned["configured"] = sum(int(row["expected"]) for row in matches)
+    if facts.get("upstream") is None:
+        cloned["upstream"] = None
+    else:
+        cloned["upstream"] = sum(int(row["input_present"]) for row in matches)
+    cloned["oems"] = [(row["key"], row["expected"], row["input_present"]) for row in matches]
+    cloned["unmapped"] = sum(int(row["unmapped"] or 0) for row in matches) or None
+    cloned["label"] = ", ".join(row["key"] for row in matches)
+    return cloned
+
+
 def block_from_facts(facts: dict, oem: str | None = None) -> dict:
     """One portfolio block. None metrics stay unavailable and are not zeros."""
-    selected = oem.strip() if oem and oem.strip() else None
+    terms = unpack_terms(oem)
+    if len(terms) > 1:
+        return block_from_facts(_union_facts(facts, terms), None)
+    selected = terms[0] if terms else None
     oems = _oem_rows(facts)
     if selected:
         match = next((row for row in oems if row["key"].casefold() == selected.casefold()), None)
@@ -269,6 +364,7 @@ def overview_shell(facts: dict, oem: str | None, population: str) -> dict:
         "mock": False,
         "as_of": end,
         "snapshot_at": facts.get("queried_at") or datetime.now(timezone.utc).isoformat(),
+        "latest_available_on": facts.get("latest_available_on"),
         "snapshot_label": f"Snowflake {facts['label']}, {start} to {end}",
         "reporting_period": {
             "start": start,
@@ -295,32 +391,7 @@ def overview_shell(facts: dict, oem: str | None, population: str) -> dict:
         "residential": block,
         "commercial": commercial,
         "active": active,
-        "recovery": {
-            "provisional": True,
-            "data_mode": "live",
-            "rule": "Not queried.",
-            "disclaimer": "Recovery classes were not read from Snowflake. Counts are Not Available.",
-            "residential": {
-                "population": "residential",
-                "label": facts["label"],
-                "expected": None,
-                "opportunities": None,
-                "counts": {"backend": None, "remote": None, "truck_roll": None, "needs_investigation": None},
-                "verified_restores": None,
-                "provisional": True,
-                "data_mode": "live",
-            },
-            "commercial": {
-                "population": "commercial",
-                "label": "Commercial sites",
-                "expected": None,
-                "opportunities": None,
-                "counts": {"backend": None, "remote": None, "truck_roll": None, "needs_investigation": None},
-                "verified_restores": None,
-                "provisional": True,
-                "data_mode": "live",
-            },
-        },
+        "recovery": overview_recovery(facts, oem),
         "options": {
             "originators": list(ORIGINATORS),
             "oems": [row["key"] for row in block["oems"] if row["key"] != facts.get("unmapped_label")],
@@ -346,6 +417,23 @@ def kpi_shell(facts: dict, oem: str | None = None) -> dict:
     configured = int(facts["configured"])
     upstream = facts.get("upstream")
     downstream = facts.get("downstream")
+    terms = unpack_terms(oem)
+    if len(terms) > 1:
+        matches = [
+            row for row in (facts.get("oems") or [])
+            if any(str(row[0]).casefold() == term.casefold() for term in terms)
+        ]
+        if not matches:
+            configured, upstream = 0, 0 if upstream is not None else None
+        else:
+            configured = sum(int(match[1]) for match in matches)
+            upstream = None if upstream is None else sum(int(match[2] or 0) for match in matches)
+        downstream = None
+        oem = None
+    elif len(terms) == 1:
+        oem = terms[0]
+    else:
+        oem = None
     if oem and oem.strip():
         match = next((row for row in facts.get("oems") or [] if str(row[0]).casefold() == oem.strip().casefold()), None)
         if match is None:
@@ -359,6 +447,8 @@ def kpi_shell(facts: dict, oem: str | None = None) -> dict:
         "provisional": bool(facts.get("provisional")),
         "disclaimer": facts.get("note"),
         "rule": facts.get("note"),
+        "snapshot_at": facts.get("queried_at"),
+        "latest_available_on": facts.get("latest_available_on"),
         "reporting_period": {
             "start": facts["window_start"],
             "end": facts["window_end"],

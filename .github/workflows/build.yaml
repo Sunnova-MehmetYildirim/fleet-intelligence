@@ -28,7 +28,7 @@ jobs:
           helm template fleet-intelligence "$chart" -f "$chart/values.yaml" -f "$chart/values-dev.yaml" > rendered.yaml
           curl -sL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | tar -xz
           ./kubeconform -summary -kubernetes-version 1.32.0 rendered.yaml
-          grep -q 'fleet-intelligence.dev.mysunstrong.com' rendered.yaml
+          grep -q 'fleetintelligence.dev.sunstrongmonitoring.com' rendered.yaml
           grep -q 'SNOWFLAKE_JWT' rendered.yaml
           grep -q 'SNOWFLAKE_REFRESH_SECONDS: "0"' rendered.yaml
           grep -q 'suspend: true' rendered.yaml

@@ -46,7 +46,7 @@ ingress:
   # Same internal ingress class as pvs-triage-service.dev.mysunstrong.com.
   # That name currently resolves to 172.26.180.239 and 172.26.182.235.
   className: ""
-  host: fleet-intelligence.dev.mysunstrong.com
+  host: fleetintelligence.dev.sunstrongmonitoring.com
   annotations: {}
 
 config:
@@ -63,9 +63,9 @@ config:
   snowflakePrivateKeyPath: /var/run/secrets/snowflake/private_key.p8
   entraTenantId: ""
   entraClientId: ""
-  entraRedirectUri: https://fleet-intelligence.dev.mysunstrong.com
+  entraRedirectUri: https://fleetintelligence.dev.sunstrongmonitoring.com
   entraApiScope: ""
-  entraPostLogoutRedirectUri: https://fleet-intelligence.dev.mysunstrong.com/login
+  entraPostLogoutRedirectUri: https://fleetintelligence.dev.sunstrongmonitoring.com/login
 
 snowflake:
   # Karun creates this Secret in the app namespace. The chart does not contain the key.

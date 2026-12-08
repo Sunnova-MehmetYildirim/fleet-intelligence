@@ -1,6 +1,10 @@
 import { useState } from "react";
 import { UserMenu } from "@/components/UserMenu";
+import { PortfolioNote, PortfolioSelector } from "@/components/PortfolioSelector";
+import { ReportingPeriodControl } from "@/components/PageHeader";
 import { useApi } from "@/lib/api";
+import { portfolioLabel, singlePortfolio } from "@/lib/portfolios";
+import { useFilterControls } from "@/lib/useFilters";
 
 type SourceStage = { stage: string; object: string; applicability: string; state_in_mock: string };
 type SourceBook = { originator: string; population: string; grain: string; identity: string; stages: SourceStage[] };
@@ -14,22 +18,38 @@ type Payload = {
 
 export function SourcesPage() {
   const { data, error } = useApi<Payload>("/api/sources");
+  const { filters } = useFilterControls();
+  const selected = singlePortfolio(filters.originator);
   const [q, setQ] = useState("");
-  const books = (data?.sources || []).filter((book) => `${book.originator} ${book.population}`.toLowerCase().includes(q.toLowerCase()));
+  const books = (data?.sources || []).filter((book) => {
+    const matchesQuery = `${book.originator} ${book.population}`.toLowerCase().includes(q.toLowerCase());
+    if (!matchesQuery) return false;
+    if (!selected) return true;
+    return book.originator === selected;
+  });
 
   return (
     <div className="space-y-2">
-      <header className="flex items-start justify-between gap-3">
+      <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <h1 className="text-lg font-semibold text-[var(--text)]">Data Sources</h1>
+          <p data-testid="active-portfolio" className="text-[13px] text-[var(--muted)]">{portfolioLabel(filters.originator)}</p>
           <p className="mt-0.5 max-w-3xl text-[15px] text-[var(--muted)]">
             Object names come from the discovery notes. SQL files under the app catalog are not executed by this page.
           </p>
         </div>
-        <UserMenu />
+        <div className="flex flex-wrap items-center gap-2">
+          <PortfolioSelector />
+          <ReportingPeriodControl />
+          <UserMenu />
+        </div>
       </header>
+      <PortfolioNote />
       <input value={q} onChange={(event) => setQ(event.target.value)} placeholder="Search books" className="h-9 w-72 rounded-lg border border-[var(--line)] bg-[var(--card)] px-3 text-sm" />
       {error ? <p className="text-sm text-rose-700">{error}</p> : null}
+      {selected && books.length === 0 ? (
+        <p className="text-sm text-[var(--muted)]">Not Available. {selected} has no source record on this page.</p>
+      ) : null}
       <div className="grid gap-2">
         {books.map((book) => (
           <article key={book.originator} className="rounded-lg border border-[var(--line)] bg-[var(--card)] p-3 shadow-card">

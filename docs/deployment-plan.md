@@ -6,11 +6,13 @@ The reference service is one Python container, image `pvs-triage-service`, comma
 
 Checked 2026-12-02 from this machine: `pvs-triage-service.dev.mysunstrong.com` resolves to `172.26.182.235` and `172.26.180.239`. Those are private addresses, so the development ingress is internal. TCP 443 to that name timed out from this laptop, and the page did not load. Fleet Intelligence development ingress uses the same internal ingress. It does not get a public load balancer.
 
-Development host: `fleet-intelligence.dev.mysunstrong.com`.
+Development host: `fleetintelligence.dev.sunstrongmonitoring.com`. The previous development ingress host was `fleet-intelligence.dev.mysunstrong.com`.
 
 Nothing in this repository has been applied to a cluster. The chart, Dockerfiles, and workflow are local until Karun creates the namespace, ECR repositories, ingress class, ArgoCD Application, and secrets.
 
-Preferred later public name: `fleetintelligence.sunstrongmanagement.com`. That name is not the development ingress.
+Checked 2026-12-03 from this machine. `fleetintelligence.dev.sunstrongmonitoring.com` is NXDOMAIN at `8.8.8.8`. No DNS record was created. Profile `pdr-prod` (`804744593277`, `Developer-ReadOnly`) can call STS and does not contain a hosted zone named `sunstrongmonitoring.com`. `edp-dev`, `pdr-qa`, and `cognito-qa` were not usable because the SSO session was expired. There is no profile for the triage account `390981561391` or the DNS account `535002870244`. The earlier `get-hosted-zone` denial for `Z04966211FTBE6YVM1LCR` was not repeated. The only kube context is `dev-nightvision` in account `371486581282`, not pvsmgmt-dev, and kubectl could not obtain credentials. No namespace, ECR repository, ArgoCD application, or certificate was created.
+
+Preferred names are now `fleetintelligence.dev.sunstrongmonitoring.com` for development and `fleetintelligence.sunstrongmonitoring.com` for production. `fleetintelligence.sunstrongmanagement.com` was an earlier preferred public name. It is not the development ingress. On 2026-11-30 that earlier name was NXDOMAIN. That check stays in "Domain readiness".
 
 The SiteWorx ECS notes below are the earlier proposal. They are not the path for this deployment.
 
@@ -26,7 +28,7 @@ Neither hostname resolves. Public resolvers `8.8.8.8` and `1.1.1.1` returned NXD
 
 No Route 53 record was created. No ACM certificate was requested. There is still no Fleet Intelligence load balancer DNS name to use as a target, and this machine cannot write the zone.
 
-Exact record to create later, and only after a real Fleet Intelligence load balancer exists. Do not point either name at `commercial-om-prod-alb-761870818.us-west-2.elb.amazonaws.com`, at a laptop, or at a guessed address.
+Records considered that evening for the earlier `sunstrongmanagement.com` names, and only after a real Fleet Intelligence load balancer exists. They were not created. Do not point either earlier name at `commercial-om-prod-alb-761870818.us-west-2.elb.amazonaws.com`, at a laptop, or at a guessed address. Preferred names are now `fleetintelligence.dev.sunstrongmonitoring.com` and `fleetintelligence.sunstrongmonitoring.com`. Those names are not records in the `sunstrongmanagement.com` zone below.
 
 | Name | Type | Hosted zone | Target |
 | --- | --- | --- | --- |
@@ -55,7 +57,7 @@ Copy the shape of [SunStrong-Management/siteworx](https://github.com/SunStrong-M
 
 Give Fleet Intelligence its own stack, certificate, task role, Entra app registration, and Snowflake service user. SiteWorx keeps the resources named in its params file. The VPC, NAT gateways, and public DNS zone are the shared pieces to ask Infrastructure to reuse.
 
-`fleetintelligence.sunstrongmanagement.com` matches the production names that are a single application label under `sunstrongmanagement.com`.
+`fleetintelligence.sunstrongmanagement.com` matches the production names that are a single application label under `sunstrongmanagement.com`. That sentence describes the earlier name. Preferred names are now `fleetintelligence.sunstrongmonitoring.com` and `fleetintelligence.dev.sunstrongmonitoring.com`.
 
 ## What exists today
 
@@ -175,23 +177,23 @@ On 2026-11-30 the shared SSO session was expired (`expiresAt` `2026-12-01T00:35:
 
 ## Target hostname
 
-`fleetintelligence.sunstrongmanagement.com` is the production name.
+Preferred names are now `fleetintelligence.sunstrongmonitoring.com` for production and `fleetintelligence.dev.sunstrongmonitoring.com` for development.
 
-It matches SiteWorx (`siteworx.sunstrongmanagement.com`), the portal production name (`connect.sunstrongmanagement.com`), and SPEAR (`spear.sunstrongmanagement.com`): one application label, no environment suffix, on the public zone documented as `Z04966211FTBE6YVM1LCR`.
+`fleetintelligence.sunstrongmanagement.com` was an earlier preferred public name. On 2026-11-30 it was NXDOMAIN, and so was `fleetintelligence-dev.sunstrongmanagement.com`. That check stays in "Domain readiness". Those earlier names are not the hosts to provision.
 
-It does not match the non-production suffix used by `connect-dev` and `pdr-dev`. Those suffixes belong on a non-production name, not on this production host.
+The development host is the chart ingress on the existing internal ingress. It does not get a public load balancer. The chart is still deployed through `SunStrong-Management/platform-helm` `base.tag`, in the same namespace, with the same ArgoCD application. This repo has no values-prod file and no second cluster. Production redirect URLs are documentation only.
 
-DNS for that name is a CNAME, or an alias, to a new Fleet Intelligence ALB. It should not point at `commercial-om-prod-alb-761870818.us-west-2.elb.amazonaws.com`.
+DNS for the preferred names is not created from this machine. Do not point either name at `commercial-om-prod-alb-761870818.us-west-2.elb.amazonaws.com`. The zone id `Z04966211FTBE6YVM1LCR` is the `sunstrongmanagement.com` zone from the SiteWorx notes. It is not a zone id for `sunstrongmonitoring.com`.
 
 ## Environment plan
 
 | Environment | Where it runs | Hostname | Auth | Snowflake | Refresh |
 | --- | --- | --- | --- | --- | --- |
 | Development | This machine, as today | `http://127.0.0.1:5173` | `FLEET_AUTH_MODE=local` while that mode is being finished. Entra against localhost is optional. | `SNOWFLAKE_LIVE=false` unless someone is explicitly probing. Laptop probe uses `externalbrowser`, not a private key. | `SNOWFLAKE_REFRESH_SECONDS=0` |
-| Hosted non-production | New stack. SiteWorx calls this `dev`. This plan calls it UAT when talking to the business, and `dev` when talking to the SiteWorx templates, because those templates have no `uat` value. | `fleetintelligence-dev.sunstrongmanagement.com` | Entra, same tenant `c5b6606b-5608-4c5c-9240-315f9ea193a9`, its own app registration and redirect URI. Local passwords stay off. | Read-only service user and key-pair. A dev warehouse or a dev role, following SiteWorx's rule that dev does not use the production writer. Database remains the one Data Platform assigns. | Off (`0`) until a hosting decision says otherwise |
-| Production | New stack in the account Infrastructure chooses. The ask is EDP-PROD `223040898314` / `us-west-2`, reusing `vpc-939f81f6` and the existing NAT gateways. | `fleetintelligence.sunstrongmanagement.com` | Entra only. `FLEET_AUTH_MODE=entra`. `FLEET_AUTH_DISABLED` unset. | A dedicated read-only service user. The SiteWorx writer `DATAMART_COMMERCIAL_OM_WRITER` and the human role `SUNPOWER_ANALYST` stay unused by this task. | Off (`0`) until operations accepts a schedule |
+| Hosted non-production | Existing pvsmgmt-dev path. Internal ingress, no public load balancer. Chart tag from `platform-helm` `base.tag`. Namespace and ArgoCD application unchanged. | `fleetintelligence.dev.sunstrongmonitoring.com` | Entra, same tenant `c5b6606b-5608-4c5c-9240-315f9ea193a9`, its own app registration and redirect URI. Local passwords stay off. | Read-only service user and key-pair. A dev warehouse or a dev role, following SiteWorx's rule that dev does not use the production writer. Database remains the one Data Platform assigns. | Off (`0`) until a hosting decision says otherwise |
+| Production | Preferred name only. This repo has no values-prod file and no second cluster. | `fleetintelligence.sunstrongmonitoring.com` | Entra only. `FLEET_AUTH_MODE=entra`. `FLEET_AUTH_DISABLED` unset. | A dedicated read-only service user. The SiteWorx writer `DATAMART_COMMERCIAL_OM_WRITER` and the human role `SUNPOWER_ANALYST` stay unused by this task. | Off (`0`) until operations accepts a schedule |
 
-No UAT hostname was found in SiteWorx or in DNS examples. If the business requires the label UAT in the name, Infrastructure would be choosing a new label. `fleetintelligence-dev` is the name that matches hosts that already exist.
+No UAT hostname was found in SiteWorx or in DNS examples. If the business requires the label UAT in the name, Infrastructure would be choosing a new label. The preferred non-production host is `fleetintelligence.dev.sunstrongmonitoring.com`. The earlier name `fleetintelligence-dev.sunstrongmanagement.com` is not the preferred host.
 
 GitHub, once this project has a repository, should follow SiteWorx: environment `dev` and environment `production`, with required reviewers on `production` and both limited to the release branch. Do not create those environments as part of this plan.
 
@@ -220,7 +222,7 @@ Do these only after the auth and portfolio edits settle, and keep them unapplied
 3. An unauthenticated health path for the target group, with WAF blocking that path from the internet. Today `/api/health` returns 401 when Entra is on, so an ALB health check would fail closed.
 4. Wire `SNOWFLAKE_PRIVATE_KEY_PATH` to a file populated from Secrets Manager at start, and keep `SNOWFLAKE_REFRESH_SECONDS=0` and `SNOWFLAKE_LIVE` under an explicit flag. Mock stays the default until the service user exists.
 5. A GitHub Actions workflow proposal, not an active workflow, that builds an image, pushes a digest to ECR, and stops before any CloudFormation execute. Production deploy waits on a `production` environment approval. Add the workflow file only when the GitHub repository and the OIDC or runner role exist. A workflow on `push` in a live repo would be able to run.
-6. Document the Entra redirect and logout URLs to register: `https://fleetintelligence.sunstrongmanagement.com` and `https://fleetintelligence-dev.sunstrongmanagement.com`, plus the localhost URI that already exists. The exact callback path depends on the auth design. SiteWorx uses `/api/auth/callback` on the server. This app's README currently registers the SPA origin.
+6. Document the Entra redirect and logout URLs to register: `https://fleetintelligence.sunstrongmonitoring.com` and `https://fleetintelligence.sunstrongmonitoring.com/login` for production, `https://fleetintelligence.dev.sunstrongmonitoring.com` and `https://fleetintelligence.dev.sunstrongmonitoring.com/login` for development, plus the localhost URI that already exists. Production redirect URIs are documentation only. There is no values-prod file. The exact callback path depends on the auth design. SiteWorx uses `/api/auth/callback` on the server. This app's README currently registers the SPA origin. The chart registers the development origin and `.../login` for logout.
 
 Auth alignment with the security standard is a product decision for the auth work, not a change to make in the hosting plan. The standard says a confidential client, server-side sessions, Entra app roles, and no application passwords. This repo currently documents a SPA PKCE flow plus a local password mode. Hosted environments use Entra. Local passwords stay on the developer machine.
 
@@ -229,7 +231,7 @@ Auth alignment with the security standard is a product decision for the auth wor
 Ask them to do this. Do not do it from this workspace.
 
 1. Confirm the account and VPC. The request is EDP-PROD `223040898314`, region `us-west-2`, existing VPC `vpc-939f81f6`, existing NAT gateways, new security groups, a new ALB, a new WAF web ACL, and a new ECS cluster and service. The SiteWorx README's rule is that existing load balancers, WAF ACLs, and clusters are referenced and not modified. A new prefix such as `fleet-intelligence-prod` fits the `${NamePrefix}-cluster` pattern. Infrastructure may choose another account; the same checklist still applies.
-2. Request a new ACM certificate in that account for `fleetintelligence.sunstrongmanagement.com` and, for the non-production stack, `fleetintelligence-dev.sunstrongmanagement.com`. Leave the SiteWorx certificate `arn:aws:acm:us-west-2:223040898314:certificate/d1e69976-beba-4763-8632-45339f3339c3` on the SiteWorx listener.
+2. Request a new ACM certificate in that account for `fleetintelligence.sunstrongmonitoring.com` and, for the non-production stack, `fleetintelligence.dev.sunstrongmonitoring.com`. Leave the SiteWorx certificate `arn:aws:acm:us-west-2:223040898314:certificate/d1e69976-beba-4763-8632-45339f3339c3` on the SiteWorx listener.
 3. In account `535002870244`, zone `Z04966211FTBE6YVM1LCR`, add the ACM validation CNAMEs and the application CNAMEs to the new ALBs. SiteWorx records this as a manual step because the app account does not own the zone.
 4. Create the task execution role and the task role. The task role can read only this app's secrets. Secrets: Entra client secret (if the hosted auth design needs one) and the Snowflake private key. One customer-managed KMS key, private ECR with scan on push, logs, and alarms, as the security page lists.
 5. Entra app registration in tenant `c5b6606b-5608-4c5c-9240-315f9ea193a9`, with the production, dev, and localhost redirect URIs, and groups or app roles for who may open the app. This is a different registration from SiteWorx.
@@ -249,4 +251,4 @@ Someone with the `edp-prod` SSO profile has to perform the AWS steps. The profil
 
 ## What this plan refuses to do
 
-No Terraform apply, no ECS service, no GitHub environment, no push, and no commit. Snowflake objects are not created from this repo. Automatic refresh stays at 0. On 2026-11-30 a Route 53 record and an ACM request for `fleetintelligence.sunstrongmanagement.com` were allowed for this hostname only. Neither was done: the zone account and the EDP-PROD account are not in the local AWS profiles, and no Fleet Intelligence load balancer DNS name was found to use as a target. The record to add later is in "Domain readiness".
+No Terraform apply, no ECS service, no GitHub environment, no push, and no commit. Snowflake objects are not created from this repo. Automatic refresh stays at 0. On 2026-11-30 a Route 53 record and an ACM request for `fleetintelligence.sunstrongmanagement.com` were allowed for this hostname only. Neither was done: the zone account and the EDP-PROD account are not in the local AWS profiles, and no Fleet Intelligence load balancer DNS name was found to use as a target. That earlier name was NXDOMAIN. The record considered that day stays in "Domain readiness". Preferred names are now `fleetintelligence.dev.sunstrongmonitoring.com` and `fleetintelligence.sunstrongmonitoring.com`.

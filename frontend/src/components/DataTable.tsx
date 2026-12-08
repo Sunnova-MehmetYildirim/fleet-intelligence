@@ -4,30 +4,161 @@ import {
   useReactTable,
   type ColumnDef,
   type SortingState,
+  type VisibilityState,
 } from "@tanstack/react-table";
 import { useMemo } from "react";
+import { RecordIdButton } from "@/components/RecordIdButton";
 import { StatusChip } from "@/components/StatusChip";
-import { formatDay } from "@/lib/format";
+import { NOT_AVAILABLE, formatDay } from "@/lib/format";
 import type { SystemRow } from "@/lib/types";
 
-export function systemColumns(mode: "residential" | "commercial" | "explorer" | "gaps"): ColumnDef<SystemRow>[] {
+export type GapGrain = "sunnova" | "sunpower" | "goodleap" | "posigen" | "commercial";
+
+function stageLabel(state: string | undefined): string {
+  if (state === "PRESENT") return "Present";
+  if (state === "ABSENT") return "Absent";
+  if (state === "UNKNOWN") return "Unknown";
+  if (state === "NOT_APPLICABLE") return "Not applicable";
+  return NOT_AVAILABLE;
+}
+
+function textOrUnavailable(value: string | null | undefined): string {
+  const text = (value || "").trim();
+  return text || NOT_AVAILABLE;
+}
+
+export function gapColumns(grain: GapGrain): ColumnDef<SystemRow>[] {
+  const site = grain === "sunpower" || grain === "goodleap" || grain === "commercial";
+  const pid = grain === "posigen";
+  const sunnova = grain === "sunnova";
   const cols: ColumnDef<SystemRow>[] = [];
-  if (mode === "explorer" || mode === "gaps") {
-    cols.push({ accessorKey: "population_label", header: "Population" });
-  }
-  cols.push({ accessorKey: "system_id", header: mode === "commercial" ? "Site ID" : "System ID" });
-  if (mode !== "gaps") {
+  if (sunnova) {
+    cols.push({
+      accessorKey: "system_id",
+      header: "System ID",
+      cell: ({ getValue }) => <RecordIdButton id={getValue() as string} />,
+    });
     cols.push({
       accessorKey: "meter_serial",
-      header: "Datalogger Serial Number",
-      cell: ({ getValue }) => (getValue() as string) || "—",
+      header: "Datalogger Serial",
+      cell: ({ getValue }) => <RecordIdButton id={getValue() as string | null} />,
     });
   }
+  if (site) {
+    cols.push({
+      id: "site_id",
+      header: "Site ID",
+      cell: ({ row }) => <RecordIdButton id={row.original.site_id || row.original.site_key} />,
+    });
+  }
+  if (pid) {
+    cols.push({
+      accessorKey: "pid",
+      header: "PID",
+      cell: ({ getValue }) => <RecordIdButton id={getValue() as string | null} />,
+    });
+    cols.push({
+      accessorKey: "meter_serial",
+      header: "Datalogger Serial",
+      cell: ({ getValue }) => <RecordIdButton id={getValue() as string | null} />,
+    });
+  }
+  if (grain !== "commercial") {
+    cols.push({ accessorKey: "originator", header: "Portfolio", cell: ({ getValue }) => textOrUnavailable(getValue() as string | null) });
+  }
+  if (sunnova || grain === "goodleap" || pid) {
+    cols.push({ accessorKey: "oem_display", header: "OEM", cell: ({ getValue }) => textOrUnavailable(getValue() as string | null) });
+  }
+  if (sunnova || pid || grain === "goodleap") {
+    cols.push({
+      accessorKey: "financial_account_id",
+      header: "Financial Account",
+      cell: ({ getValue }) => textOrUnavailable(getValue() as string | null),
+    });
+  }
+  if (grain !== "commercial") {
+    cols.push({
+      accessorKey: "finance_type",
+      header: "Finance Type",
+      cell: ({ getValue }) => textOrUnavailable(getValue() as string | null),
+    });
+  }
+  cols.push(
+    {
+      id: "upstream_status",
+      header: "Upstream Status",
+      cell: ({ row }) => stageLabel(row.original.source_reported?.state),
+    },
+    {
+      id: "downstream_status",
+      header: "Downstream Status",
+      cell: ({ row }) => stageLabel(row.original.in_snowflake_fact?.state),
+    },
+    {
+      accessorKey: "last_measurement_on",
+      header: "Last Measurement",
+      cell: ({ getValue }) => {
+        const value = getValue() as string | null;
+        return value ? formatDay(value) : NOT_AVAILABLE;
+      },
+    },
+    {
+      accessorKey: "last_ingested_on",
+      header: "Last Ingestion",
+      cell: ({ getValue }) => {
+        const value = getValue() as string | null;
+        return value ? formatDay(value) : NOT_AVAILABLE;
+      },
+    },
+    {
+      id: "gap_duration",
+      header: "Gap Duration",
+      cell: () => NOT_AVAILABLE,
+    },
+    {
+      id: "suspected_cause",
+      header: "Suspected Cause",
+      cell: ({ row }) => textOrUnavailable(row.original.pipeline_gap_detail),
+    },
+    {
+      id: "recovery_category",
+      header: "Recovery Category",
+      cell: () => NOT_AVAILABLE,
+    },
+  );
+  return cols;
+}
+
+export function systemColumns(mode: "residential" | "commercial" | "explorer" | "gaps", grain: GapGrain = "sunnova"): ColumnDef<SystemRow>[] {
+  if (mode === "gaps") return gapColumns(grain);
+  const cols: ColumnDef<SystemRow>[] = [];
+  if (mode === "explorer") {
+    cols.push({ accessorKey: "population_label", header: "Population" });
+  }
+  cols.push({
+    accessorKey: "system_id",
+    header: mode === "commercial" ? "Site ID" : "System ID",
+    cell: ({ getValue }) => <RecordIdButton id={getValue() as string} />,
+  });
+  cols.push({
+    accessorKey: "meter_serial",
+    header: "Datalogger Serial Number",
+    cell: ({ getValue }) => <RecordIdButton id={getValue() as string | null} />,
+  });
   if (mode !== "commercial") cols.push({ accessorKey: "originator", header: "Originator", cell: ({ getValue }) => (getValue() as string) || "—" });
   cols.push({ accessorKey: "oem_display", header: mode === "commercial" ? "Datasource" : "OEM" });
   if (mode !== "commercial") cols.push({ accessorKey: "financial_account_id", header: "Financial Account", cell: ({ getValue }) => (getValue() as string) || "—" });
-  if (mode === "explorer" || mode === "gaps") {
-    cols.push({ accessorKey: "site_id", header: "Site ID", cell: ({ getValue }) => (getValue() as string) || "—" });
+  if (mode !== "commercial") {
+    cols.push({
+      accessorKey: "site_id",
+      header: "Site ID",
+      cell: ({ row }) => <RecordIdButton id={row.original.site_id || row.original.site_key} />,
+    });
+    cols.push({
+      accessorKey: "pid",
+      header: "PID",
+      cell: ({ getValue }) => <RecordIdButton id={getValue() as string | null} />,
+    });
   }
   if (mode !== "commercial") cols.push({ accessorKey: "finance_type", header: "Finance Type", cell: ({ row }) => row.original.finance_type ? <span>{row.original.finance_type}{row.original.finance_type_verified ? "" : " *"}</span> : "—" });
   cols.push({ accessorKey: "fund", header: "Fund", cell: ({ row }) => row.original.fund ? <span>{row.original.fund}{row.original.fund_verified ? "" : " *"}</span> : "—" });
@@ -57,26 +188,34 @@ export function systemColumns(mode: "residential" | "commercial" | "explorer" | 
 export function DataTable({
   rows,
   mode,
+  grain = "sunnova",
   sort,
   sortDir,
   onSort,
   onOpen,
   emptyMessage,
+  sortable,
+  columnVisibility,
+  loading,
 }: {
   rows: SystemRow[];
   mode: "residential" | "commercial" | "explorer" | "gaps";
+  grain?: GapGrain;
   sort: string;
   sortDir: string;
   onSort: (id: string, dir: "asc" | "desc") => void;
   onOpen: (row: SystemRow) => void;
   emptyMessage?: string;
+  sortable?: string[];
+  columnVisibility?: VisibilityState;
+  loading?: boolean;
 }) {
-  const columns = useMemo(() => systemColumns(mode), [mode]);
+  const columns = useMemo(() => systemColumns(mode, grain), [mode, grain]);
   const sorting: SortingState = [{ id: sort, desc: sortDir === "desc" }];
   const table = useReactTable({
     data: rows,
     columns,
-    state: { sorting },
+    state: { sorting, columnVisibility },
     manualSorting: true,
     sortDescFirst: false,
     onSortingChange: (updater) => {
@@ -95,10 +234,14 @@ export function DataTable({
             <tr key={group.id} className="border-b border-[var(--line)]">
               {group.headers.map((header) => (
                 <th key={header.id} className="px-2 py-1.5 font-bold">
-                  <button type="button" className="text-left" onClick={header.column.getToggleSortingHandler()}>
-                    {flexRender(header.column.columnDef.header, header.getContext())}
-                    {header.column.id === sort ? (sortDir === "asc" ? " ↑" : " ↓") : ""}
-                  </button>
+                  {sortable && !sortable.includes(header.column.id) ? (
+                    <span>{flexRender(header.column.columnDef.header, header.getContext())}</span>
+                  ) : (
+                    <button type="button" className="text-left" onClick={header.column.getToggleSortingHandler()}>
+                      {flexRender(header.column.columnDef.header, header.getContext())}
+                      {header.column.id === sort ? (sortDir === "asc" ? " ↑" : " ↓") : ""}
+                    </button>
+                  )}
                 </th>
               ))}
             </tr>
@@ -109,7 +252,10 @@ export function DataTable({
             <tr
               key={row.id}
               className="cursor-pointer border-b border-[var(--line)] hover:bg-black/[0.02] dark:hover:bg-white/[0.03]"
-              onClick={() => onOpen(row.original)}
+              onClick={(event) => {
+                if ((event.target as HTMLElement).closest("button")) return;
+                onOpen(row.original);
+              }}
             >
               {row.getVisibleCells().map((cell) => (
                 <td key={cell.id} className="px-2 py-1.5 align-middle">
@@ -121,7 +267,7 @@ export function DataTable({
           {rows.length === 0 ? (
             <tr>
               <td className="px-2 py-8 text-sm text-[var(--muted)]" colSpan={columns.length}>
-                {emptyMessage || "No rows match these filters."}
+                {loading ? "Loading…" : emptyMessage || "No rows match these filters."}
               </td>
             </tr>
           ) : null}

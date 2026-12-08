@@ -117,6 +117,7 @@ export type OverviewBlock = {
   exception_count: number | null;
   exception_note?: string | null;
   exception_metric?: "pipeline_gaps" | "input_absent" | "unmapped" | null;
+  provisional?: boolean;
 };
 
 export type FilterOptions = {
@@ -130,26 +131,36 @@ export type FilterOptions = {
 };
 
 export type RecoveryCounts = {
-  backend: number;
-  remote: number;
-  truck_roll: number;
-  needs_investigation: number;
+  backend: number | null;
+  remote: number | null;
+  truck_roll: number | null;
+  needs_investigation: number | null;
+};
+
+export type RecoveryReasons = {
+  backend: string | null;
+  remote: string | null;
+  truck_roll: string | null;
+  needs_investigation: string | null;
 };
 
 export type RecoverySummary = {
   population: "residential" | "commercial";
   label: string;
-  expected: number;
-  opportunities: number;
+  expected: number | null;
+  opportunities: number | null;
   counts: RecoveryCounts;
-  verified_restores: number;
+  reasons?: RecoveryReasons;
+  verified_restores: number | null;
   provisional: boolean;
   data_mode: "mock" | "live";
 };
 
 export type OverviewResponse = {
   data_mode: "mock" | "live";
+  as_of?: string;
   snapshot_at: string;
+  latest_available_on?: string | null;
   snapshot_label: string;
   note: string;
   active_population: "residential" | "commercial";

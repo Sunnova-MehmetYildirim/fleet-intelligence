@@ -7,6 +7,7 @@ from app.classify import classify_all
 from app.main import app
 from app.models import ProvisionalSettings, ReportingStatus
 from app.recovery import decide_category, population_recovery
+from app.recovery_live import classify_record, recovery_from_facts
 
 
 def _rows():
@@ -144,6 +145,128 @@ def test_recovery_work_list_restorations_and_rpe_stay_separate():
         for pattern in rpe["recurring_patterns"]:
             assert pattern["open_count"] >= 2
             assert set(pattern["system_ids"]).issubset(open_ids)
+
+
+def test_missing_telemetry_is_not_a_truck_roll_and_pipeline_is_backend():
+    missing = classify_record({
+        "system_id": "M-1",
+        "has_upstream": False,
+        "downstream_read": True,
+        "downstream_intervals": 0,
+        "mapped": True,
+        "category": "truck_roll",
+        "evidence_kind": "missing_telemetry_only",
+    })
+    assert missing is not None
+    assert missing["category"] == "needs_investigation"
+    assert "truck" not in missing["recommended_action"].lower()
+    assert "truck" not in missing["suspected_root_cause"].lower()
+
+    pipeline = classify_record({
+        "system_id": "M-2",
+        "has_upstream": True,
+        "downstream_read": True,
+        "downstream_intervals": 0,
+        "mapped": True,
+    })
+    assert pipeline is not None
+    assert pipeline["category"] == "backend"
+    assert pipeline["confirmation"] == "confirmed"
+    assert pipeline["confidence"] == "high"
+
+    suspected = classify_record({
+        "system_id": "M-3",
+        "has_upstream": False,
+        "downstream_read": True,
+        "downstream_intervals": 4,
+        "mapped": True,
+        "suspected_backend": True,
+    })
+    assert suspected is not None
+    assert suspected["category"] == "needs_investigation"
+    assert suspected["category"] != "backend"
+
+
+def test_counts_are_not_double_counted_and_unread_is_not_zero():
+    records = [
+        {"system_id": "pipe", "has_upstream": True, "downstream_read": True, "downstream_intervals": 0, "mapped": False},
+        {"system_id": "gap", "has_upstream": False, "downstream_read": True, "downstream_intervals": 0, "mapped": True},
+        {"system_id": "down", "has_upstream": False, "downstream_read": True, "downstream_intervals": 2, "mapped": True},
+        {"system_id": "ok", "has_upstream": True, "downstream_read": True, "downstream_intervals": 3, "mapped": True},
+    ]
+    classes = [classify_record(row) for row in records]
+    opened = [row for row in classes if row is not None]
+    assert [row["system_id"] for row in opened] == ["pipe", "gap", "down"]
+    assert len({row["system_id"] for row in opened}) == len(opened)
+    assert classes[0]["category"] == "backend"
+    assert classes[3] is None
+
+    counted = recovery_from_facts({
+        "configured": 10,
+        "upstream": 6,
+        "upstream_only": 2,
+        "downstream_supported": True,
+        "oems": [("No live meter row", 3, 1), ("Enphase", 7, 5)],
+    }, book="sunnova")
+    counts = counted["counts"]
+    assert counts["backend"] == 4
+    assert counts["needs_investigation"] == 2
+    assert counts["backend"] + counts["needs_investigation"] == 6
+    assert counts["remote"] is None
+    assert counts["truck_roll"] is None
+    assert 3 not in counts.values()
+
+    unread = recovery_from_facts({
+        "label": "SunPower sites",
+        "unit": "sites",
+        "configured": 10,
+        "upstream": None,
+        "downstream": None,
+        "downstream_status": "unavailable",
+        "unmapped": None,
+        "oems": [],
+    }, book="sunpower")
+    assert unread["counts"]["backend"] is None
+    assert unread["counts"]["needs_investigation"] is None
+    assert unread["counts"]["remote"] is None
+    assert unread["counts"]["truck_roll"] is None
+    assert 0 not in unread["counts"].values()
+
+    goodleap = recovery_from_facts({
+        "label": "GoodLeap sites",
+        "unit": "sites",
+        "configured": 100,
+        "upstream": 80,
+        "oems": [("No manufacturer", 10, 4), ("Enphase", 90, 76)],
+    }, book="goodleap")
+    assert goodleap["counts"]["backend"] == 10
+    assert goodleap["counts"]["needs_investigation"] == 14
+    assert goodleap["counts"]["truck_roll"] is None
+
+    posigen = recovery_from_facts({
+        "label": "PosiGen PIDs",
+        "unit": "pids",
+        "configured": 50,
+        "upstream": 40,
+        "unmapped": 8,
+        "oems": [],
+    }, book="posigen")
+    assert posigen["counts"]["backend"] == 8
+    assert posigen["counts"]["needs_investigation"] == 2
+    assert posigen["counts"]["remote"] is None
+    assert posigen["counts"]["backend"] + posigen["counts"]["needs_investigation"] + 40 == 50
+
+    empty = recovery_from_facts({
+        "label": "SunPower sites",
+        "unit": "sites",
+        "configured": 4,
+        "upstream": None,
+        "downstream": 4,
+        "oems": [],
+    }, book="sunpower")
+    assert empty["counts"]["needs_investigation"] == 0
+    assert empty["counts"]["backend"] is None
+    assert empty["counts"]["truck_roll"] is None
 
 
 def test_overview_recovery_summary_keeps_populations_separate():

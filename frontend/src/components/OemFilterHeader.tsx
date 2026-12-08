@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { AlertTriangle, ChevronDown, Database, Monitor, RefreshCw, X } from "lucide-react";
+import { AlertTriangle, Database, Monitor, RefreshCw, X } from "lucide-react";
 import { Link } from "react-router-dom";
 import enphaseMark from "@/assets/oem/enphase.png";
 import enphaseSsMark from "@/assets/oem/enphase-ss.png";
@@ -29,10 +29,8 @@ export function OemFilterHeader({
   downstream,
   downstreamRate,
   periodLabel,
-  fleet,
-  fleets,
-  onFleet,
   onClear,
+  showMetrics = true,
 }: {
   name: string;
   configured: number;
@@ -41,10 +39,8 @@ export function OemFilterHeader({
   downstream: number | null;
   downstreamRate: number | null;
   periodLabel: string;
-  fleet: string;
-  fleets: string[];
-  onFleet: (value: string) => void;
   onClear: () => void;
+  showMetrics?: boolean;
 }) {
   const silent = Math.max(0, configured - upstream);
   const silentRate = configured ? silent / configured : null;
@@ -76,10 +72,6 @@ export function OemFilterHeader({
       <div className="flex flex-wrap items-center gap-2 rounded-xl bg-slate-50 px-3 py-2 text-[13px]">
         <span className="text-[var(--muted)]">Viewing:</span>
         <span className="rounded-full bg-emerald-50 px-2.5 py-1 font-medium text-emerald-800 ring-1 ring-emerald-200">OEM: {name}</span>
-        <FilterMenu label="Fleet" value={fleet} onChange={onFleet}>
-          <option value="">All</option>
-          {fleets.map((item) => <option key={item} value={item}>{item}</option>)}
-        </FilterMenu>
         <span className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--line)] bg-white px-3 py-1.5 text-[var(--text)]">
           <span className="text-[var(--muted)]">Period:</span>
           <span className="font-medium">{periodLabel}</span>
@@ -88,7 +80,7 @@ export function OemFilterHeader({
           ← Back to All OEMs
         </button>
       </div>
-      <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+      {showMetrics ? <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
         <RateCard
           icon={<Monitor className="h-4 w-4" />}
           tone="border-emerald-200 bg-emerald-50/60 text-emerald-800"
@@ -121,35 +113,8 @@ export function OemFilterHeader({
           detail="Not queried"
           href="/recovery"
         />
-      </div>
+      </div> : null}
     </section>
-  );
-}
-
-function FilterMenu({
-  label,
-  value,
-  onChange,
-  children,
-}: {
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  children: ReactNode;
-}) {
-  return (
-    <label className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--line)] bg-white px-3 py-1.5 text-[var(--text)] shadow-sm">
-      <span className="text-[var(--muted)]">{label}:</span>
-      <select
-        aria-label={label}
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        className="max-w-[11rem] appearance-none bg-transparent font-medium outline-none"
-      >
-        {children}
-      </select>
-      <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
-    </label>
   );
 }
 

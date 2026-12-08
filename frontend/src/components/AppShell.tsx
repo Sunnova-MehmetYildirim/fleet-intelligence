@@ -1,4 +1,5 @@
-import { NavLink } from "react-router-dom";
+import { NavLink, useLocation } from "react-router-dom";
+import { navSearch } from "@/lib/segments";
 import {
   Building2,
   Database,
@@ -16,7 +17,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import sunstrongLogo from "@/assets/sunstrong-logo.png";
-import { SystemDrawer } from "@/components/SystemDrawer";
+import { SystemDetailsModal } from "@/components/SystemDetailsModal";
 import { useApp } from "@/context";
 import { apiFetch } from "@/lib/http";
 import { layoutForWidth } from "@/lib/layout";
@@ -36,6 +37,7 @@ const NAV = [
 
 export function AppShell({ children }: { children: ReactNode }) {
   const { theme, setTheme, openSystemId, closeSystem } = useApp();
+  const location = useLocation();
   const [width, setWidth] = useState(() => (typeof window === "undefined" ? 1280 : window.innerWidth));
   const [live, setLive] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
@@ -109,7 +111,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           {NAV.map((item) => (
             <NavLink
               key={item.to}
-              to={item.to}
+              to={{ pathname: item.to, search: navSearch(item.to, location.search) }}
               end={item.end}
               className={({ isActive }) =>
                 cn(
@@ -152,7 +154,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <main className={cn("flex h-dvh min-h-0 min-w-0 flex-col overflow-hidden px-3 pt-1.5 lg:px-3", collapsed && "lg:pl-12")}>
         <div className="flex min-h-0 flex-1 flex-col overflow-auto">{children}</div>
       </main>
-      <SystemDrawer systemId={openSystemId} onClose={closeSystem} />
+      <SystemDetailsModal systemId={openSystemId} onClose={closeSystem} />
     </div>
   );
 }

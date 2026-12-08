@@ -69,6 +69,13 @@ def is_open_opportunity(row: SystemRecord) -> bool:
     return bool(row.expected) and row.reporting_status != ReportingStatus.REPORTING
 
 
+def category_for(row: SystemRecord) -> str | None:
+    """Recovery class already produced for this row. Reporting rows have none."""
+    if not is_open_opportunity(row):
+        return None
+    return decide_category(row, RECOVERY_DIAGNOSTICS.get(row.system_id))["category"]
+
+
 def decide_category(row: SystemRecord, diagnostic: dict | None) -> dict:
     """Return the provisional class for one non-reporting system."""
     if diagnostic:

@@ -17,8 +17,22 @@ function emptyKpis(block: OverviewBlock, label: string): OverviewBlock["kpis"] {
     reporting_rate: null,
     snowflake_of_expected: null,
     pipeline_gaps: null,
-    unmapped: 0,
+    unmapped: null,
+    downstream_status: "not_split",
+    pipeline_gap_status: "not_split",
   };
+}
+
+/**
+ * Use the payload's own KPIs when this block is already the selected OEM.
+ * Slice only a multi-OEM book. Re-slicing an OEM response would replace the
+ * API unmapped count with the row flag.
+ */
+export function narrowLiveOem(block: OverviewBlock, oem: string): OverviewBlock {
+  const needle = oem.trim().toLowerCase();
+  const rows = block.oems.filter((row) => row.key.toLowerCase() === needle);
+  if (rows.length === 1 && rows[0].expected === block.kpis.expected && block.oems.length === 1) return block;
+  return sliceLiveOem(block, oem);
 }
 
 /** Narrow a live overview block to one OEM using the counts already on that row. */
@@ -46,7 +60,6 @@ export function sliceLiveOem(block: OverviewBlock, oem: string): OverviewBlock {
   }
   const configured = row.expected;
   const upstream = row.input_present;
-  const unmapped = row.key === "No live meter row" ? configured : 0;
   return {
     ...block,
     kpis: {
@@ -65,7 +78,9 @@ export function sliceLiveOem(block: OverviewBlock, oem: string): OverviewBlock {
       reporting_rate: null,
       snowflake_of_expected: null,
       pipeline_gaps: null,
-      unmapped,
+      unmapped: row.unmapped,
+      downstream_status: "not_split",
+      pipeline_gap_status: "not_split",
     },
     stages: [
       { key: "expected", label: "Configured", value: configured, unknown: 0, not_applicable: 0 },

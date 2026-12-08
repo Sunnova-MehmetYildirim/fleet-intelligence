@@ -14,47 +14,101 @@ import threading
 from datetime import date, datetime, timezone
 
 from app.live_book import (
+    book_bounds,
+    cached_latest_day,
     detail_row,
-    like_pattern,
     page_payload,
     pytest_skips_books,
+    read_max_date,
     run_fetch,
     sql_date,
     sql_str,
-    window_pair,
 )
 from app.live_detail import coerce_page_size
+from app.search_filters import (
+    MULTI_SEP,
+    equality_clause,
+    identity_order,
+    order_with_exact_rank,
+    prefixed_order,
+    search_clause,
+    search_rank_sql,
+)
 
 _LOCK = threading.Lock()
 _CACHE: dict[tuple, dict] = {}
+_LATEST: dict[str, date | None] = {}
 NO_METER = "No PDR meter for OEM_ID"
 TAPE = "SUNPOWER_DATAWAREHOUSE.PUBLIC_SSM_POSIGEN.PUBLIC_POSIGEN_DATA_TAPE"
 CROSSWALK = "SUNPOWER_DATAWAREHOUSE.PUBLIC_SSM_POSIGEN.PUBLIC_POSIGEN_PID_OEMID"
 
 
-def _where(finance_type: str | None, financial_account: str | None, exact_id: str | None, q: str | None) -> str:
+def latest_sql(today: date) -> str:
+    return f"""
+        WITH pop AS (
+          SELECT oem_id
+          FROM {TAPE}
+          WHERE oem_id IS NOT NULL
+        ),
+        meters AS (
+          SELECT meter_serial_number
+          FROM PRD_RPT.PDR.DATA_SOURCE_SITE_METER
+          WHERE _fivetran_deleted = FALSE
+            AND site_id IN (SELECT oem_id FROM pop)
+        )
+        SELECT MAX(p.production_date)
+        FROM PRD_RPT.PDR.PRODUCTION_DAILY_SYS p
+        WHERE p._fivetran_deleted = FALSE
+          AND p.interval_count > 0
+          AND p.production_date < {sql_date(today)}
+          AND p.meter_serial_number IN (SELECT meter_serial_number FROM meters)
+    """
+
+
+def latest_complete_day(today: date | None = None, force: bool = False) -> date | None:
+    day = today or date.today()
+    return cached_latest_day(_LOCK, _LATEST, day, force, lambda: read_max_date(latest_sql(day)))
+
+
+def _where(
+    finance_type: str | None,
+    financial_account: str | None,
+    exact_id: str | None,
+    q: str | None,
+    detail_q: str | None = None,
+    detail_q_field: str | None = None,
+    detail_finance_type: str | None = None,
+    detail_financial_account: str | None = None,
+) -> str:
     parts = ["pid IS NOT NULL"]
     if finance_type == "(blank)":
         parts.append("contract_type IS NULL")
-    elif finance_type:
+    elif finance_type and MULTI_SEP not in finance_type:
         parts.append(f"contract_type = {sql_str(finance_type)}")
-    if financial_account:
+    elif finance_type:
+        clause = equality_clause("contract_type", finance_type, "contract_type IS NULL")
+        if clause:
+            parts.append(clause)
+    if financial_account and MULTI_SEP not in financial_account:
         ident = sql_str(financial_account)
         parts.append(f"(account_opp_id = {ident} OR contract_number = {ident})")
+    elif financial_account:
+        left = equality_clause("account_opp_id", financial_account)
+        right = equality_clause("contract_number", financial_account)
+        if left and right:
+            parts.append(f"({left} OR {right})")
     if exact_id:
         ident = sql_str(exact_id)
         parts.append(f"(pid = {ident} OR oem_id = {ident} OR contract_number = {ident} OR account_opp_id = {ident})")
-    if q and q.strip():
-        pattern = like_pattern(q.strip())
-        parts.append(
-            "("
-            f"pid ILIKE {pattern} ESCAPE '\\' OR "
-            f"oem_id ILIKE {pattern} ESCAPE '\\' OR "
-            f"contract_number ILIKE {pattern} ESCAPE '\\' OR "
-            f"account_opp_id ILIKE {pattern} ESCAPE '\\' OR "
-            f"manufacturer ILIKE {pattern} ESCAPE '\\'"
-            ")"
-        )
+    del q, detail_q, detail_q_field
+    finance_clause = equality_clause("contract_type", detail_finance_type, "contract_type IS NULL")
+    if finance_clause:
+        parts.append(finance_clause)
+    if detail_financial_account:
+        left = equality_clause("account_opp_id", detail_financial_account)
+        right = equality_clause("contract_number", detail_financial_account)
+        if left and right:
+            parts.append(f"({left} OR {right})")
     return " AND ".join(parts)
 
 
@@ -143,15 +197,47 @@ def build_detail_sql(
     financial_account: str | None = None,
     oem: str | None = None,
     exact_id: str | None = None,
+    detail_q: str | None = None,
+    detail_q_field: str | None = None,
+    detail_oem: str | None = None,
+    detail_finance_type: str | None = None,
+    detail_financial_account: str | None = None,
+    sort: str | None = None,
+    sort_dir: str | None = None,
 ) -> str:
     size = int(limit) if int(limit) == 5000 else coerce_page_size(int(limit))
     skip = max(0, int(offset))
-    where = _where(finance_type, financial_account, exact_id, q)
-    oem_sql = ""
-    if oem == NO_METER:
-        oem_sql = "WHERE has_meter = 0"
-    elif oem:
-        oem_sql = f"WHERE manufacturer = {sql_str(oem)}"
+    where = _where(
+        finance_type,
+        financial_account,
+        exact_id,
+        q,
+        detail_q,
+        detail_q_field,
+        detail_finance_type,
+        detail_financial_account,
+    )
+    oem_parts: list[str] = []
+    for value in (oem, detail_oem):
+        if value == NO_METER:
+            oem_parts.append("has_meter = 0")
+        elif value and MULTI_SEP not in value:
+            oem_parts.append(f"manufacturer = {sql_str(value)}")
+        elif value:
+            clause = equality_clause("manufacturer", value)
+            if clause:
+                oem_parts.append(clause)
+    for text in (q, detail_q):
+        predicate, _rank = search_clause("posigen", text)
+        if predicate:
+            oem_parts.append(predicate)
+    oem_sql = f"WHERE {' AND '.join(oem_parts)}" if oem_parts else ""
+    base_order = identity_order("pid", sort, sort_dir, {"system_id", "pid"})
+    order = order_with_exact_rank(base_order, search_rank_sql("posigen", detail_q or q))
+    final_order = order_with_exact_rank(
+        prefixed_order(base_order, "detail_page."),
+        search_rank_sql("posigen", detail_q or q, "detail_page."),
+    )
     return f"""
         WITH {_pop(where)},
         meters AS (
@@ -182,7 +268,7 @@ def build_detail_sql(
         ),
         detail_page AS (
           SELECT * FROM filtered
-          ORDER BY pid
+          ORDER BY {order}
           LIMIT {size} OFFSET {skip}
         ),
         upstream AS (
@@ -196,6 +282,7 @@ def build_detail_sql(
           GROUP BY meter_serial_number
         )
         SELECT detail_page.pid,
+               detail_page.oem_id,
                detail_page.account_opp_id,
                detail_page.contract_type,
                detail_page.manufacturer,
@@ -207,7 +294,7 @@ def build_detail_sql(
         FROM detail_page
         CROSS JOIN counted
         LEFT JOIN upstream ON upstream.meter_serial_number = detail_page.meter_serial_number
-        ORDER BY detail_page.pid"""
+        ORDER BY {final_order}"""
 
 
 def _fetch(start: str, end: str, finance_type: str | None, financial_account: str | None) -> dict:
@@ -258,12 +345,14 @@ def _fetch(start: str, end: str, finance_type: str | None, financial_account: st
 
 
 def load_facts(window_days=None, window_start=None, window_end=None, finance_type=None, financial_account=None, force=False) -> dict:
-    start, end = window_pair(window_days, window_start, window_end)
+    latest = latest_complete_day(force=force)
+    start, end, _supported = book_bounds(window_days, window_start, window_end, latest)
     key = (start.isoformat(), end.isoformat(), finance_type or "", financial_account or "")
     with _LOCK:
         if key in _CACHE and not force:
             return dict(_CACHE[key])
         fetched = _fetch(*key)
+        fetched["latest_available_on"] = latest.isoformat() if latest else None
         _CACHE[key] = fetched
         return dict(fetched)
 
@@ -280,7 +369,8 @@ def _iso(value) -> str | None:
 def fetch_page(**filters) -> dict:
     if pytest_skips_books():
         raise RuntimeError("Snowflake detail query is not run under pytest.")
-    start, end = window_pair(filters.get("window_days"), filters.get("window_start"), filters.get("window_end"))
+    latest = latest_complete_day()
+    start, end, _supported = book_bounds(filters.get("window_days"), filters.get("window_start"), filters.get("window_end"), latest)
     page = max(1, int(filters.get("page") or 1))
     size = coerce_page_size(int(filters.get("page_size") or 25))
     limit = 5000 if filters.get("_export") else size
@@ -295,6 +385,13 @@ def fetch_page(**filters) -> dict:
         financial_account=filters.get("financial_account"),
         oem=filters.get("oem"),
         exact_id=filters.get("exact_id"),
+        detail_q=filters.get("detail_q"),
+        detail_q_field=filters.get("detail_q_field"),
+        detail_oem=filters.get("detail_oem"),
+        detail_finance_type=filters.get("detail_finance_type"),
+        detail_financial_account=filters.get("detail_financial_account"),
+        sort=filters.get("sort"),
+        sort_dir=filters.get("sort_dir"),
     )
 
     def query(cursor):
@@ -305,7 +402,7 @@ def fetch_page(**filters) -> dict:
     window_days = (end - start).days + 1
     rows = []
     filtered = 0
-    for pid, account, finance, manufacturer, serial, contract, has_meter, last_day, total in raw:
+    for pid, oem_id, account, finance, manufacturer, serial, contract, has_meter, last_day, total in raw:
         filtered = int(total)
         present = last_day is not None
         oem = NO_METER if not has_meter else (manufacturer or "Unspecified")
@@ -318,7 +415,7 @@ def fetch_page(**filters) -> dict:
         else:
             status = "MISSING"
             reason = "No upstream interval in this SQL window. This is missing telemetry, not an offline device and not a pipeline gap."
-        rows.append(detail_row(
+        record = detail_row(
             originator="PosiGen",
             population_label="PosiGen PIDs",
             record_kind="pid",
@@ -342,5 +439,7 @@ def fetch_page(**filters) -> dict:
             snow_evidence="Monthly production fact is not in the catalog.",
             source_state="PRESENT" if present else "ABSENT",
             source_evidence="PRODUCTION_DAILY_SYS via OEM_ID = DATA_SOURCE_SITE_METER.SITE_ID",
-        ))
+        )
+        record["oem_id"] = None if oem_id is None else str(oem_id)
+        rows.append(record)
     return page_payload(rows, filtered, filtered, page, size)

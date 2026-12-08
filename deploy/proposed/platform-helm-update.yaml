@@ -2,6 +2,9 @@
 # Karun enables it after fleet-intelligence/dev/config.json exists in
 # SunStrong-Management/platform-helm. The called workflow checks out
 # sunpower/platform-helm and opens an automerge pull request there.
+# Checked 2026-12-03: this account can pull SunStrong-Management/platform-helm
+# and cannot push it. fleet-intelligence/ is not in that repo.
+# sunpower/platform-helm is not readable. Do not run this workflow.
 name: update-platform-helm
 
 on:
@@ -17,5 +20,5 @@ jobs:
       application: fleet-intelligence
       environment: dev
       image-tag: REPLACE_WITH_SHORT_SHA
-      url: fleet-intelligence.dev.mysunstrong.com
+      url: fleetintelligence.dev.sunstrongmonitoring.com
     secrets: inherit

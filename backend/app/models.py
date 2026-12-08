@@ -135,6 +135,13 @@ class FilterQuery(BaseModel):
     window_start: date | None = None
     window_end: date | None = None
     reporting_status: str | None = None
+    mapping_status: str | None = None
+    fleet_type: str | None = None
+    recovery_type: str | None = None
+    state: str | None = None
+    postal_code: str | None = None
+    data_availability: str | None = None
+    last_reported: str | None = None
     q: str | None = None
     include_excluded: bool = False
     pipeline_gap_only: bool = False

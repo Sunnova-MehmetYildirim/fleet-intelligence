@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { PageHeader } from "@/components/PageHeader";
+import { RecordIdButton } from "@/components/RecordIdButton";
 import { PopulationBanner } from "@/components/PopulationBanner";
 import { QueryBar } from "@/components/QueryBar";
 import { NOT_AVAILABLE, formatCount } from "@/lib/format";
 import { downloadCsv, useApi } from "@/lib/api";
-import { toQuery } from "@/lib/filters";
+import { filterConflict, toQuery } from "@/lib/filters";
+import { PORTFOLIO_CARDS, singlePortfolio } from "@/lib/portfolios";
 import { useFilterControls } from "@/lib/useFilters";
+import { usePerBookApi } from "@/lib/usePortfolioOverviews";
 import type { FilterOptions, RecoveryCounts } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -23,7 +26,8 @@ type RecoveryCase = {
   suspected_root_cause: string;
   recommended_action: string;
   supporting_evidence: string;
-  confidence: "high" | "medium" | "low";
+  confidence: "high" | "medium" | "low" | null;
+  confirmation?: string;
   verified_restore: boolean;
   site_id: string | null;
   queue_position?: number;
@@ -72,14 +76,27 @@ type RecoveryBlock = {
   };
 };
 
+type LiveBook = {
+  id: string;
+  label: string;
+  unit: string;
+  counts: RecoveryCounts;
+  reasons?: Partial<Record<CategoryKey, string | null>>;
+  cases: RecoveryCase[];
+  rows_note?: string | null;
+  categories?: CategoryMeta[];
+};
+
 type RecoveryResponse = {
   data_mode: "mock" | "live";
   queried?: boolean;
+  evaluated?: boolean;
   provisional: boolean;
   rule: string;
   disclaimer: string;
   residential: RecoveryBlock;
   commercial: RecoveryBlock;
+  books?: LiveBook[];
   options: FilterOptions;
   meta: { snapshot_at: string };
 };
@@ -89,6 +106,112 @@ const CONFIDENCE_CLASS = {
   medium: "bg-amber-50 text-amber-800 ring-amber-200",
   low: "bg-slate-100 text-slate-700 ring-slate-200",
 };
+
+const LIVE_CLASSES: { key: CategoryKey; label: string }[] = [
+  { key: "backend", label: "Backend Fixes" },
+  { key: "remote", label: "Remote Recovery" },
+  { key: "truck_roll", label: "Truck Roll Candidates" },
+  { key: "needs_investigation", label: "Needs Investigation" },
+];
+
+function ClassifiedRecovery({
+  books,
+  category,
+  onCategory,
+}: {
+  books: LiveBook[];
+  category: CategoryKey;
+  onCategory: (key: CategoryKey) => void;
+}) {
+  return (
+    <>
+      {books.map((book) => {
+        const rows = (book.cases || []).filter((item) => item.category === category);
+        const count = book.counts[category];
+        const reason = book.reasons?.[category];
+        return (
+          <section key={book.id} className="space-y-2" data-testid={`recovery-book-${book.id}`}>
+            <h2 className="text-[15px] font-semibold text-[var(--text)]">{book.label}</h2>
+            <div className="grid gap-2 md:grid-cols-4">
+              {LIVE_CLASSES.map((item) => {
+                const value = book.counts[item.key];
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => onCategory(item.key)}
+                    data-testid={`recovery-page-${book.id}-${item.key}`}
+                    className={cn(
+                      "rounded-lg border bg-[var(--card)] px-3 py-2 text-left shadow-card",
+                      category === item.key ? "border-emerald-600 bg-[var(--green-soft)]" : "border-[var(--line)]",
+                    )}
+                  >
+                    <div className="text-[13px] font-semibold text-[var(--text)]">{item.label}</div>
+                    <div className={cn("mt-1 text-2xl font-bold leading-none", value == null ? "text-[15px] font-medium text-[var(--muted)]" : "text-[var(--text)]")}>
+                      {value == null ? NOT_AVAILABLE : formatCount(value)}
+                    </div>
+                    {value == null && book.reasons?.[item.key] ? <p className="mt-1 text-[12px] leading-snug text-[var(--muted)]">{book.reasons[item.key]}</p> : null}
+                  </button>
+                );
+              })}
+            </div>
+            <section className="rounded-lg border border-[var(--line)] bg-[var(--card)] shadow-card">
+              <div className="border-b border-[var(--line)] px-3 py-2">
+                <h3 className="text-[15px] font-semibold text-[var(--text)]">
+                  {LIVE_CLASSES.find((item) => item.key === category)?.label} · {book.label}
+                </h3>
+              </div>
+              {count == null ? (
+                <p className="px-3 py-3 text-[13px] text-[var(--muted)]">{reason || NOT_AVAILABLE}</p>
+              ) : rows.length === 0 ? (
+                <p className="px-3 py-3 text-[13px] text-[var(--muted)]">
+                  {count === 0
+                    ? "No records in this category for the current filters."
+                    : book.rows_note || "The count is from the portfolio aggregate. Individual rows were not returned with this response."}
+                </p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[960px] text-left text-[13px]">
+                    <thead>
+                      <tr>
+                        {["System", "Financial account", "Finance type", "OEM", "Suspected root cause", "Recommended action", "Supporting evidence", "Confidence"].map((heading) => (
+                          <th key={heading} className="px-2 py-1.5 font-bold">{heading}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rows.map((row) => (
+                        <tr key={row.system_id} className="border-t border-[var(--line)] align-top">
+                          <td className="px-3 py-1.5 font-medium"><RecordIdButton id={row.system_id} /></td>
+                          <td className="px-2 py-1.5">{row.financial_account_id || "—"}</td>
+                          <td className="px-2 py-1.5">{row.finance_type || "—"}</td>
+                          <td className="px-2 py-1.5">{row.oem_display}</td>
+                          <td className="px-2 py-1.5">{row.suspected_root_cause}</td>
+                          <td className="px-2 py-1.5">{row.recommended_action}</td>
+                          <td className="px-2 py-1.5 text-[var(--muted)]">{row.supporting_evidence}</td>
+                          <td className="px-2 py-1.5">
+                            {row.confidence && CONFIDENCE_CLASS[row.confidence] ? (
+                              <span className={cn("rounded px-1.5 py-0.5 text-[11px] font-bold capitalize ring-1", CONFIDENCE_CLASS[row.confidence])}>
+                                {row.confidence}
+                              </span>
+                            ) : (
+                              <span className="text-[var(--muted)]">{NOT_AVAILABLE}</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {book.rows_note ? <p className="px-3 py-2 text-[12px] text-[var(--muted)]">{book.rows_note}</p> : null}
+                </div>
+              )}
+            </section>
+          </section>
+        );
+      })}
+    </>
+  );
+}
 
 export function RecoveryPage() {
   const { filters, onChange } = useFilterControls();
@@ -103,8 +226,22 @@ export function RecoveryPage() {
       setCategory(requested);
     }
   }, [requested]);
-  const query = toQuery(filters, { population: scope });
-  const { data, error, loading } = useApi<RecoveryResponse>(`/api/recovery?${query}`);
+  const selected = singlePortfolio(filters.originator);
+  const residentialAll = scope === "residential" && !selected;
+  const bookReads = usePerBookApi<RecoveryResponse>(filters, (originator) => {
+    if (!residentialAll) return null;
+    const next = { ...filters, originator };
+    if (filterConflict(next, "residential", { rates: true, perBook: true })) return null;
+    return `/api/recovery?${toQuery(next, { population: "residential" })}`;
+  });
+  const singleFilters = scope === "commercial" ? { ...filters, originator: "" } : { ...filters, originator: selected };
+  const singleConflict = filterConflict(singleFilters, scope, { rates: true, perBook: true, keepOriginator: scope === "commercial" });
+  const single = useApi<RecoveryResponse>(residentialAll || singleConflict ? null : `/api/recovery?${toQuery(singleFilters, { population: scope })}`);
+  const data = residentialAll ? null : single.data;
+  const error = residentialAll ? bookReads.find((item) => item.error)?.error || null : single.error;
+  const loading = residentialAll ? bookReads.some((item) => item.loading) : single.loading;
+  const liveBooks = data?.books?.length ? data.books : [];
+  const classified = Boolean(data?.evaluated && liveBooks.length);
   const block = data?.[scope];
   const rows = useMemo(
     () => (block?.cases || []).filter((item) => item.category === category),
@@ -114,10 +251,14 @@ export function RecoveryPage() {
   return (
     <div className="flex min-h-0 flex-col gap-2 pb-4">
       <PageHeader
-        onExport={() => downloadCsv(toQuery(filters, { population: scope }))}
+        onExport={() => exportRecovery(filters, scope, selected)}
         tabs={false}
+        portfolioSelector
+        population={scope}
+        rates
         toolbar={<QueryBar filters={filters} options={data?.options || null} population={scope} onChange={onChange} />}
       />
+      {residentialAll ? <PerBookRecovery reads={bookReads} category={category} onCategory={setCategory} /> : null}
       {data ? (
         <PopulationBanner
           residential={data.data_mode === "live" ? null : data.residential.expected}
@@ -128,7 +269,9 @@ export function RecoveryPage() {
       ) : null}
       {error ? <p className="text-sm text-rose-700">{error}</p> : null}
       {loading && !data ? <p className="text-sm text-[var(--muted)]">Loading…</p> : null}
-      {data?.data_mode === "live" || data?.queried === false ? (
+      {classified ? (
+        <ClassifiedRecovery books={liveBooks} category={category} onCategory={setCategory} />
+      ) : data?.data_mode === "live" || data?.queried === false ? (
         <section className="rounded-lg border border-[var(--line)] bg-[var(--card)] shadow-card">
           <div className="border-b border-[var(--line)] px-3 py-2">
             <h2 className="text-[15px] font-semibold text-[var(--text)]">Recovery Opportunities</h2>
@@ -215,7 +358,7 @@ export function RecoveryPage() {
                   {rows.map((row) => (
                     <tr key={row.system_id} className="border-t border-[var(--line)] align-top">
                       <td className="px-3 py-1.5 font-medium">
-                        {row.system_id}
+                        <RecordIdButton id={row.system_id} />
                         <div className="text-[11px] font-normal text-[var(--muted)]">{row.originator || "Commercial"}</div>
                       </td>
                       <td className="px-2 py-1.5">{row.financial_account_id || "—"}</td>
@@ -225,9 +368,13 @@ export function RecoveryPage() {
                       <td className="px-2 py-1.5">{row.recommended_action}</td>
                       <td className="px-2 py-1.5 text-[var(--muted)]">{row.supporting_evidence}</td>
                       <td className="px-2 py-1.5">
-                        <span className={cn("rounded px-1.5 py-0.5 text-[11px] font-bold capitalize ring-1", CONFIDENCE_CLASS[row.confidence])}>
-                          {row.confidence}
-                        </span>
+                        {row.confidence ? (
+                          <span className={cn("rounded px-1.5 py-0.5 text-[11px] font-bold capitalize ring-1", CONFIDENCE_CLASS[row.confidence])}>
+                            {row.confidence}
+                          </span>
+                        ) : (
+                          <span className="text-[var(--muted)]">{NOT_AVAILABLE}</span>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -264,7 +411,7 @@ export function RecoveryPage() {
                   {block.work_list.map((item) => (
                     <tr key={item.system_id} className="border-t border-[var(--line)] align-top">
                       <td className="px-3 py-1.5 font-bold">{item.queue_position}</td>
-                      <td className="px-2 py-1.5 font-medium">{item.system_id}</td>
+                      <td className="px-2 py-1.5 font-medium"><RecordIdButton id={item.system_id} /></td>
                       <td className="px-2 py-1.5">{item.category_label}</td>
                       <td className="px-2 py-1.5">{item.financial_account_id || "—"}</td>
                       <td className="px-2 py-1.5">{item.finance_type || "—"}</td>
@@ -298,7 +445,7 @@ export function RecoveryPage() {
                 {block.verified.events.map((event) => (
                   <tr key={event.event_id} className="border-t border-[var(--line)]">
                     <td className="px-3 py-1.5">{event.restored_on}</td>
-                    <td className="px-2 py-1.5 font-medium">{event.system_id}</td>
+                    <td className="px-2 py-1.5 font-medium"><RecordIdButton id={event.system_id} /></td>
                     <td className="px-2 py-1.5 capitalize">{event.method}</td>
                     <td className="px-2 py-1.5">{event.financial_account_id || "—"}</td>
                     <td className="px-2 py-1.5">{event.finance_type || "—"}</td>
@@ -349,6 +496,43 @@ export function RecoveryPage() {
           </section>
         </>
       ) : null}
+    </div>
+  );
+}
+
+function exportRecovery(filters: Parameters<typeof toQuery>[0], scope: "residential" | "commercial", selected: string) {
+  if (scope === "commercial") {
+    downloadCsv(toQuery({ ...filters, originator: "" }, { population: "commercial" }));
+    return;
+  }
+  const books = selected ? [selected] : PORTFOLIO_CARDS.map((item) => item.id);
+  for (const originator of books) {
+    downloadCsv(toQuery({ ...filters, originator }, { population: "residential" }), `fleet-intelligence-${originator}.csv`);
+  }
+}
+
+function PerBookRecovery({
+  reads,
+  category,
+  onCategory,
+}: {
+  reads: { id: string; data: RecoveryResponse | null; loading: boolean }[];
+  category: CategoryKey;
+  onCategory: (key: CategoryKey) => void;
+}) {
+  const books = reads.flatMap((read) => (read.data?.books || []).filter((book) => book.id === read.id));
+  if (books.length) return <ClassifiedRecovery books={books} category={category} onCategory={onCategory} />;
+  return (
+    <div className="space-y-2" data-testid="per-book-recovery">
+      <p className="text-[13px] text-[var(--muted)]">Each portfolio stays separate. Recovery counts are not added across books.</p>
+      {reads.map((read) => (
+        <section key={read.id} data-testid={`recovery-book-${read.id}`} className="rounded-lg border border-[var(--line)] bg-[var(--card)] px-3 py-2">
+          <h2 className="text-[15px] font-semibold text-[var(--text)]">{read.id}</h2>
+          <p className="mt-1 text-[13px] text-[var(--muted)]">
+            {read.loading && !read.data ? "Loading…" : `${NOT_AVAILABLE}. Recovery classes were not read for this portfolio.`}
+          </p>
+        </section>
+      ))}
     </div>
   );
 }

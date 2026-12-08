@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { apiFetch, clearGetCache } from "@/lib/http";
 
 type ThemePreference = "light" | "dark" | "system";
@@ -11,6 +11,8 @@ type AppContextValue = {
   openSystemId: string | null;
   openSystem: (systemId: string) => void;
   closeSystem: () => void;
+  portfolioNote: string | null;
+  setPortfolioNote: (note: string | null) => void;
 };
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -37,6 +39,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [theme, setThemeState] = useState<ThemePreference>(storedTheme);
   const [refreshToken, setRefreshToken] = useState(0);
   const [openSystemId, setOpenSystemId] = useState<string | null>(null);
+  const [portfolioNote, setPortfolioNote] = useState<string | null>(null);
+  const returnFocus = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     applyTheme(theme);
@@ -59,14 +63,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setTheme: setThemeState,
         refreshToken,
         refresh: () => {
+          clearGetCache();
           void apiFetch("/api/snowflake/refresh", { method: "POST" }).finally(() => {
             clearGetCache();
             setRefreshToken((value) => value + 1);
           });
         },
         openSystemId,
-        openSystem: setOpenSystemId,
-        closeSystem: () => setOpenSystemId(null),
+        openSystem: (systemId: string) => {
+          const active = document.activeElement;
+          returnFocus.current = active instanceof HTMLElement ? active : null;
+          setOpenSystemId(systemId);
+        },
+        closeSystem: () => {
+          setOpenSystemId(null);
+          const node = returnFocus.current;
+          window.setTimeout(() => {
+            if (node?.isConnected) node.focus();
+          }, 0);
+        },
+        portfolioNote,
+        setPortfolioNote,
       }}
     >
       {children}

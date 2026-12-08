@@ -6,10 +6,12 @@ import { PageHeader } from "@/components/PageHeader";
 import { QueryBar } from "@/components/QueryBar";
 import { downloadCsv, useApi } from "@/lib/api";
 import { commercialNotQueried } from "@/lib/availability";
-import { NOT_AVAILABLE, formatCount, formatPercent } from "@/lib/format";
+import { NOT_AVAILABLE, formatCount, formatDay, formatLastUpdated, formatPercent } from "@/lib/format";
 import { RATE_TEXT_CLASS, oemRateTone } from "@/lib/oemRates";
-import { toQuery } from "@/lib/filters";
+import { filterConflict, toQuery, unpackTerms } from "@/lib/filters";
+import { PORTFOLIO_CARDS, singlePortfolio } from "@/lib/portfolios";
 import { useFilterControls } from "@/lib/useFilters";
+import { usePerBookApi } from "@/lib/usePortfolioOverviews";
 import type { FilterOptions } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -73,7 +75,9 @@ type KpiResponse = {
   provisional: boolean;
   disclaimer: string;
   rule: string;
-  reporting_period?: { label: string };
+  reporting_period?: { label: string; end?: string };
+  snapshot_at?: string;
+  latest_available_on?: string | null;
   residential: KpiBlock;
   commercial: KpiBlock;
   options: FilterOptions;
@@ -83,9 +87,21 @@ type KpiResponse = {
 export function KpiPerformancePage() {
   const { filters, onChange } = useFilterControls();
   const [scope, setScope] = useState<"residential" | "commercial">("residential");
-  const query = toQuery(filters, { population: scope });
-  const { data, error, loading } = useApi<KpiResponse>(`/api/kpi-performance?${query}`);
-  const liveOem = data?.data_mode === "live" ? filters.oem : "";
+  const selected = singlePortfolio(filters.originator);
+  const residentialAll = scope === "residential" && !selected;
+  const bookReads = usePerBookApi<KpiResponse>(filters, (originator) => {
+    if (!residentialAll) return null;
+    const next = { ...filters, originator };
+    if (filterConflict(next, "residential", { rates: true, perBook: true })) return null;
+    return `/api/kpi-performance?${toQuery(next, { population: "residential" })}`;
+  });
+  const singleFilters = scope === "commercial" ? { ...filters, originator: "" } : { ...filters, originator: selected };
+  const singleConflict = filterConflict(singleFilters, scope, { rates: true, perBook: true, keepOriginator: scope === "commercial" });
+  const single = useApi<KpiResponse>(residentialAll || singleConflict ? null : `/api/kpi-performance?${toQuery(singleFilters, { population: scope })}`);
+  const data = residentialAll ? null : single.data;
+  const error = residentialAll ? bookReads.find((item) => item.error)?.error || null : single.error;
+  const loading = residentialAll ? bookReads.some((item) => item.loading) : single.loading;
+  const liveOem = data?.data_mode === "live" && unpackTerms(filters.oem).length === 1 ? filters.oem : "";
   const residential = data ? (liveOem ? sliceLiveKpi(data.residential, liveOem) : data.residential) : null;
   const block = data ? (scope === "commercial" ? data.commercial : residential) : null;
   const commercialOff = data
@@ -105,10 +121,14 @@ export function KpiPerformancePage() {
   return (
     <div className="flex min-h-0 flex-col gap-2 pb-4">
       <PageHeader
-        onExport={() => downloadCsv(toQuery(filters, { population: scope }))}
+        onExport={() => exportKpi(filters, scope, selected)}
         tabs={false}
-        toolbar={<QueryBar filters={filters} options={data?.options || null} population={scope} onChange={onChange} />}
+        portfolioSelector
+        population={scope}
+        rates
+        toolbar={<QueryBar filters={filters} options={data?.options || bookReads.find((item) => item.data)?.data?.options || null} population={scope} onChange={onChange} />}
       />
+      {residentialAll ? <PerBookKpi reads={bookReads} /> : null}
       {data ? (
         <section className="rounded-md border border-[var(--line)] bg-[var(--card)] px-2.5 py-1.5 shadow-card">
           <div className="grid gap-1.5 md:grid-cols-2">
@@ -139,11 +159,18 @@ export function KpiPerformancePage() {
           downstream={null}
           downstreamRate={residential.metrics.downstream_reporting_rate.value}
           periodLabel={periodLabel(filters)}
-          fleet={filters.originator}
-          fleets={data?.options.originators || []}
-          onFleet={(value) => onChange("originator", value)}
           onClear={() => onChange("oem", "")}
         />
+      ) : null}
+      {data ? (
+        <p className="text-[13px] text-[var(--muted)]">
+          <span data-testid="last-refreshed">
+            Last Refreshed: {data.snapshot_at ? formatLastUpdated(data.snapshot_at) : data.data_mode === "mock" ? formatLastUpdated(data.meta.snapshot_at) : NOT_AVAILABLE}
+          </span>
+          <span data-testid="latest-available">
+            {" "}· Latest Available Data: {data.latest_available_on ? formatDay(data.latest_available_on) : NOT_AVAILABLE}
+          </span>
+        </p>
       ) : null}
       {data?.reporting_period ? (
         <p className="text-[13px] text-[var(--muted)]">Window: {data.reporting_period.label}</p>
@@ -336,5 +363,42 @@ function DimensionTable({ title, rows }: { title: string; rows: DimensionRow[] }
         </tbody>
       </table>
     </section>
+  );
+}
+
+function exportKpi(filters: Parameters<typeof toQuery>[0], scope: "residential" | "commercial", selected: string) {
+  if (scope === "commercial") {
+    downloadCsv(toQuery({ ...filters, originator: "" }, { population: "commercial" }));
+    return;
+  }
+  const books = selected ? [selected] : PORTFOLIO_CARDS.map((item) => item.id);
+  for (const originator of books) {
+    downloadCsv(toQuery({ ...filters, originator }, { population: "residential" }), `fleet-intelligence-${originator}.csv`);
+  }
+}
+
+function PerBookKpi({ reads }: { reads: { id: string; data: KpiResponse | null; loading: boolean }[] }) {
+  return (
+    <div className="space-y-2" data-testid="per-book-kpi">
+      <p className="text-[13px] text-[var(--muted)]">Each portfolio stays separate. Rates and populations are not combined.</p>
+      {reads.map((read) => {
+        const block = read.data?.residential;
+        const upstream = block && block.queried !== false ? block.metrics.upstream_communication_rate.value : null;
+        const downstream = block && block.queried !== false ? block.metrics.downstream_reporting_rate.value : null;
+        return (
+          <section key={read.id} data-testid={`kpi-book-${read.id}`} className="rounded-lg border border-[var(--line)] bg-[var(--card)] px-3 py-2 shadow-card">
+            <h2 className="text-[15px] font-semibold text-[var(--text)]">{read.id}</h2>
+            {read.loading && !read.data ? <p className="mt-1 text-[13px] text-[var(--muted)]">Loading…</p> : (
+              <p className="mt-1 text-[13px] text-[var(--muted)]">
+                Upstream {upstream == null ? NOT_AVAILABLE : formatPercent(upstream)}
+                {" · "}
+                Downstream {downstream == null ? NOT_AVAILABLE : formatPercent(downstream)}
+                {upstream == null && downstream == null ? ". This rate was not returned for this portfolio." : ""}
+              </p>
+            )}
+          </section>
+        );
+      })}
+    </div>
   );
 }

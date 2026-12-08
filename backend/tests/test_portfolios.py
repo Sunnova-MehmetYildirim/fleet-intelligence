@@ -33,6 +33,7 @@ def test_sunpower_sql_is_site_grain_and_date_bounded():
     totals = sunpower_totals(date(2026, 11, 22), date(2026, 11, 28))
     assert "DATE '2026-11-22'" in totals["downstream"]
     assert "DATE '2026-11-28'" in totals["downstream"]
+    assert "CAST(date AS DATE) <= DATE '2026-11-28'" in totals["downstream"]
     assert "solar_energy_production_kwh IS NOT NULL" in totals["downstream"]
 
 
@@ -155,9 +156,12 @@ def test_live_recovery_and_commercial_are_not_fake_counts(monkeypatch):
     assert response.status_code == 200
     body = response.json()
     assert body["data_mode"] == "live"
-    assert body["queried"] is False
+    assert body["evaluated"] is True
+    assert body["residential"]["counts"]["backend"] is None
+    assert body["residential"]["counts"]["needs_investigation"] == 2
+    assert body["residential"]["counts"]["remote"] is None
+    assert body["residential"]["counts"]["truck_roll"] is None
     for key in ("backend", "remote", "truck_roll", "needs_investigation"):
-        assert body["residential"]["counts"][key] is None
         assert body["commercial"]["counts"][key] is None
     assert "38421" not in response.text
     assert "91238" not in response.text

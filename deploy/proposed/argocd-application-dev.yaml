@@ -1,5 +1,9 @@
 # Proposed only. This file is not applied.
-# Reference: https://pvs-triage-service.dev.mysunstrong.com/
+# Development ingress host: fleetintelligence.dev.sunstrongmonitoring.com
+# Entra redirect: https://fleetintelligence.dev.sunstrongmonitoring.com
+# Post-logout: https://fleetintelligence.dev.sunstrongmonitoring.com/login
+# Production fleetintelligence.sunstrongmonitoring.com is not this Application.
+# Reference ingress: https://pvs-triage-service.dev.mysunstrong.com/
 # Deployment pvs-agent-mcp-triage-service, ArgoCD app pvs-agent.
 # Karun adds the equivalent Application in SunPower/platform-eks-dev.
 # Image tags come from SunStrong-Management/platform-helm

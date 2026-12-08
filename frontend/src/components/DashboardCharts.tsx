@@ -2,8 +2,10 @@ import { ChevronRight, Code2, Search, Truck, Wifi } from "lucide-react";
 import { Cell, Pie, PieChart, ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, LabelList } from "recharts";
 import { DONUT_COLOR, NOT_AVAILABLE, STATUS_LABEL, formatCount, formatPercent } from "@/lib/format";
 import { RATE_BAR_FILL, RATE_TEXT_CLASS, isMappingGap, oemRateTone } from "@/lib/oemRates";
-import type { OverviewBlock } from "@/lib/types";
+import type { OverviewBlock, RecoveryCounts } from "@/lib/types";
+import { RecordIdButton } from "@/components/RecordIdButton";
 import { StatusChip } from "@/components/StatusChip";
+import { primaryRecordId } from "@/lib/recordId";
 import { Link, useSearchParams } from "react-router-dom";
 import { useApp } from "@/context";
 import { readFilters, toQuery } from "@/lib/filters";
@@ -57,10 +59,12 @@ export function DashboardCharts({
   block,
   population,
   compact = false,
+  recoveryCounts = null,
 }: {
   block: OverviewBlock;
   population: "residential" | "commercial";
   compact?: boolean;
+  recoveryCounts?: RecoveryCounts | null;
 }) {
   const donut = block.status_distribution.map((item) => ({
     name: STATUS_LABEL[item.status] || item.status,
@@ -71,6 +75,16 @@ export function DashboardCharts({
   const ink = useChartInk();
   const noun = countNoun(block.kpis.unit, population);
   const series = noun.toLowerCase();
+  if (block.queried === false) {
+    const reason = unavailableReason(block);
+    return (
+      <div className={compact ? "grid h-full min-h-0 gap-1.5 xl:grid-cols-3" : "grid gap-2 xl:grid-cols-3"} data-testid="unavailable-metrics">
+        <UnavailablePanel title="Telemetry Pipeline Coverage" reason={reason} />
+        <UnavailablePanel title={block.status_title || "Reporting Status Distribution"} reason={reason} />
+        <RecoveryOpportunitiesPanel compact={compact} counts={recoveryCounts} population={population} />
+      </div>
+    );
+  }
   return (
     <div className={compact ? "grid h-full min-h-0 gap-1.5 xl:grid-cols-3" : "grid gap-2 xl:grid-cols-3"}>
       <article className={compact ? "flex h-full min-h-0 flex-col overflow-hidden rounded-md border border-[var(--line)] bg-[var(--card)] px-2.5 py-1.5 shadow-card" : "rounded-lg border border-[var(--line)] bg-[var(--card)] p-3 shadow-card"}>
@@ -185,32 +199,72 @@ export function DashboardCharts({
         </div>
       </article>
 
-      <RecoveryOpportunitiesPanel compact={compact} />
+      <RecoveryOpportunitiesPanel compact={compact} counts={recoveryCounts} population={population} />
     </div>
   );
 }
 
-const RECOVERY_ROWS = [
-  { key: "backend", label: "Backend Fixes", detail: "Software, data, and pipeline fixes without homeowner contact", icon: Code2, tone: "bg-emerald-50 text-emerald-700" },
-  { key: "remote", label: "Remote Recovery", detail: "Potential recovery without a truck roll", icon: Wifi, tone: "bg-sky-50 text-sky-700" },
-  { key: "truck_roll", label: "Truck Roll Candidates", detail: "Evidence suggests on-site intervention may be required", icon: Truck, tone: "bg-amber-50 text-amber-700" },
-  { key: "needs_investigation", label: "Needs Investigation", detail: "Insufficient diagnostic evidence", icon: Search, tone: "bg-slate-100 text-slate-600" },
+const RECOVERY_ROWS: {
+  key: keyof RecoveryCounts;
+  label: string;
+  detail: string;
+  icon: typeof Code2;
+  tone: string;
+}[] = [
+  { key: "backend", label: "Backend Fixes", detail: "Software, data, and pipeline fixes (no homeowner contact)", icon: Code2, tone: "bg-emerald-50 text-emerald-700" },
+  { key: "remote", label: "Remote Recovery", detail: "Potential recovery without a truck roll (may require homeowner contact)", icon: Wifi, tone: "bg-sky-50 text-sky-700" },
+  { key: "truck_roll", label: "Truck Roll Candidates", detail: "On-site intervention likely required", icon: Truck, tone: "bg-amber-50 text-amber-700" },
+  { key: "needs_investigation", label: "Needs Investigation", detail: "Insufficient diagnostic evidence. Requires deeper review before classification.", icon: Search, tone: "bg-slate-100 text-slate-600" },
 ];
 
-function RecoveryOpportunitiesPanel({ compact = false }: { compact?: boolean }) {
+function unavailableReason(block: OverviewBlock): string {
+  return block.exception_note || block.status_caption || block.spear?.note || "Not Available. This population was not queried.";
+}
+
+function UnavailablePanel({ title, reason }: { title: string; reason: string }) {
+  return (
+    <article className="rounded-lg border border-[var(--line)] bg-[var(--card)] p-3 shadow-card">
+      <h3 className="text-[15px] font-semibold text-[var(--text)]">{title}</h3>
+      <p className="mt-2 text-[13px] leading-snug text-[var(--muted)]">{reason}</p>
+    </article>
+  );
+}
+
+function RecoveryOpportunitiesPanel({
+  compact = false,
+  counts = null,
+  population,
+}: {
+  compact?: boolean;
+  counts?: RecoveryCounts | null;
+  population: "residential" | "commercial";
+}) {
+  const [params] = useSearchParams();
+  function href(category?: string) {
+    const next = new URLSearchParams(params);
+    next.set("recovery_scope", population);
+    next.delete("page");
+    if (population === "commercial") next.delete("originator");
+    if (category) next.set("category", category);
+    return `/recovery?${next.toString()}`;
+  }
   return (
     <article className={compact ? "flex h-full min-h-0 flex-col overflow-hidden rounded-md border border-emerald-200 bg-[var(--card)] px-2.5 py-1.5 shadow-card" : "rounded-lg border border-emerald-200 bg-[var(--card)] p-3 shadow-card"}>
       <div className="flex items-start justify-between gap-2">
         <div>
           <h3 className="text-[15px] font-semibold text-[var(--text)]">Recovery Opportunities</h3>
-          <p className="text-[12px] leading-tight text-[var(--muted)]">Potential recovery paths for non-reporting dataloggers</p>
+          <p className="text-[12px] leading-tight text-[var(--muted)]">
+            {population === "commercial"
+              ? "Potential recovery paths for non-reporting sites"
+              : "Potential recovery paths for non-reporting dataloggers"}
+          </p>
         </div>
-        <Link to="/recovery" className="shrink-0 text-xs font-medium text-[var(--green)]">View All →</Link>
+        <Link to={href()} className="shrink-0 text-xs font-medium text-[var(--green)]">View All →</Link>
       </div>
       <ul className="mt-1 min-h-0 flex-1 space-y-1 overflow-auto">
         {RECOVERY_ROWS.map((row) => (
           <li key={row.key}>
-            <Link to={`/recovery?category=${row.key}`} className="flex items-center gap-2 rounded-md border border-[var(--line)] px-2 py-1 hover:border-[var(--green)]">
+            <Link to={href(row.key)} className="flex items-center gap-2 rounded-md border border-[var(--line)] px-2 py-1 hover:border-[var(--green)]">
               <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md ${row.tone}`}>
                 <row.icon className="h-3.5 w-3.5" />
               </span>
@@ -218,7 +272,7 @@ function RecoveryOpportunitiesPanel({ compact = false }: { compact?: boolean }) 
                 <span className="block text-[13px] font-semibold leading-tight text-[var(--text)]">{row.label}</span>
                 <span className="block truncate text-[11px] leading-tight text-[var(--muted)]">{row.detail}</span>
               </span>
-              <span className="shrink-0 text-[12px] font-medium text-[var(--muted)]">{NOT_AVAILABLE}</span>
+              <span data-testid={`dashboard-recovery-${row.key}`} className={counts && counts[row.key] != null ? "shrink-0 text-[13px] font-semibold tabular-nums text-[var(--text)]" : "shrink-0 text-[12px] font-medium text-[var(--muted)]"}>{counts && counts[row.key] != null ? formatCount(counts[row.key]) : NOT_AVAILABLE}</span>
             </Link>
           </li>
         ))}
@@ -300,6 +354,18 @@ export function CoverageAndTables({
 }) {
   const ink = useChartInk();
   const [params] = useSearchParams();
+  if (block.queried === false) {
+    const reason = block.exception_note || block.status_caption || "Not Available. This population was not queried.";
+    const oemTitle = block.kpis.population === "commercial" ? "OEM reporting" : "Reporting by OEM";
+    const exceptionTitle = block.kpis.population === "commercial" ? "Site exceptions" : "Exceptions";
+    return (
+      <div className={compact ? "grid h-full min-h-0 items-stretch gap-1.5 xl:grid-cols-3" : "grid gap-2 xl:grid-cols-3"}>
+        <UnavailablePanel title={block.group_title || "Reporting"} reason={reason} />
+        <UnavailablePanel title={oemTitle} reason={reason} />
+        <UnavailablePanel title={exceptionTitle} reason={reason} />
+      </div>
+    );
+  }
   const filters = readFilters(params);
   const exceptionPopulation = block.kpis.population === "commercial" ? "commercial" : "residential";
   const viewAll = `/explorer?${toQuery(filters, { population: exceptionPopulation, exceptions_only: "1", page: "1" })}`;
@@ -470,7 +536,9 @@ export function CoverageAndTables({
               <tbody>
                 {shown.map((row) => (
                   <tr key={row.monitor_asset_id || row.meter_serial || row.system_id} className="border-t border-[var(--line)]">
-                    <td className={compact ? "py-0.5 font-medium" : "py-2 font-medium"}>{row.meter_serial || row.system_id}</td>
+                    <td className={compact ? "py-0.5 font-medium" : "py-2 font-medium"}>
+                      <RecordIdButton id={primaryRecordId(row)} />
+                    </td>
                     <td>{row.originator || "—"}</td>
                     <td>{row.oem_display}</td>
                     <td>

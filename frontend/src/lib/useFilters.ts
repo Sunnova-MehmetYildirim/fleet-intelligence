@@ -1,5 +1,7 @@
 import { useSearchParams } from "react-router-dom";
-import { readFilters, type FilterState } from "@/lib/filters";
+import { ADVANCED_KEYS, readFilters, writeOriginatorParam, type FilterState } from "@/lib/filters";
+
+const PRESERVED = new Set(["window", "window_start", "window_end", "sort", "sort_dir", "page_size"]);
 
 export function useFilterControls() {
   const [params, setParams] = useSearchParams();
@@ -7,7 +9,8 @@ export function useFilterControls() {
 
   function onChange(key: keyof FilterState, value: string) {
     const next = new URLSearchParams(params);
-    if (!value) next.delete(key);
+    if (key === "originator") writeOriginatorParam(next, value);
+    else if (!value) next.delete(key);
     else next.set(key, value);
     if (key !== "page") next.delete("page");
     setParams(next, { replace: true });
@@ -17,6 +20,35 @@ export function useFilterControls() {
     const next = new URLSearchParams(params);
     next.set("sort", id);
     next.set("sort_dir", dir);
+    setParams(next, { replace: true });
+  }
+
+  function setOriginator(value: string) {
+    const next = new URLSearchParams(params);
+    writeOriginatorParam(next, value);
+    next.delete("page");
+    setParams(next, { replace: true });
+  }
+
+  function replaceFilters(values: Partial<Record<keyof FilterState, string>>) {
+    const next = new URLSearchParams(params);
+    for (const [key, value] of Object.entries(values)) {
+      if (key === "originator") writeOriginatorParam(next, value || "");
+      else if (!value) next.delete(key);
+      else next.set(key, value);
+    }
+    next.delete("page");
+    setParams(next, { replace: true });
+  }
+
+  function clearFilters() {
+    const next = new URLSearchParams(params);
+    for (const key of Object.keys(readFilters(params))) {
+      if (!PRESERVED.has(key)) next.delete(key);
+    }
+    for (const key of ADVANCED_KEYS) next.delete(key);
+    next.delete("q");
+    next.delete("page");
     setParams(next, { replace: true });
   }
 
@@ -32,5 +64,5 @@ export function useFilterControls() {
     setParams(next, { replace: true });
   }
 
-  return { filters, onChange, setSort, setPeriod };
+  return { filters, onChange, setOriginator, setSort, setPeriod, replaceFilters, clearFilters };
 }

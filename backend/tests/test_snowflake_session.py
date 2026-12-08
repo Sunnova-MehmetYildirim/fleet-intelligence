@@ -62,6 +62,7 @@ def test_second_checkout_reuses_one_externalbrowser_session(monkeypatch):
     assert kwargs["authenticator"] == "externalbrowser"
     assert kwargs["client_store_temporary_credential"] is True
     assert kwargs["client_request_mfa_token"] is True
+    assert kwargs["client_session_keep_alive"] is True
     assert "password" not in kwargs
     assert "private_key" not in kwargs
 
@@ -70,6 +71,35 @@ def test_second_checkout_reuses_one_externalbrowser_session(monkeypatch):
     third.close()
     assert len(calls) == 2
     assert calls[1]["client_store_temporary_credential"] is True
+
+
+def test_sso_finished_page_closes_without_the_confirmation_prompt():
+    page = snowflake_provider.sso_finished_page()
+    assert "Your identity was confirmed" not in page
+    assert "close this window" not in page
+    assert "window.close()" in page
+
+    class _Auth:
+        _origin = None
+
+        def _process_get(self, _data):
+            return True
+
+        def _process_post(self, _conn, _data):
+            return False
+
+    class _Socket:
+        def __init__(self):
+            self.sent = b""
+
+        def sendall(self, data):
+            self.sent += data
+
+    socket = _Socket()
+    snowflake_provider._quiet_saml_page(_Auth(), None, ["GET /?token=example HTTP/1.1"], socket)
+    body = socket.sent.decode("utf-8")
+    assert "Your identity was confirmed" not in body
+    assert "window.close()" in body
 
 
 def test_parallel_checkouts_open_one_browser_session(monkeypatch):

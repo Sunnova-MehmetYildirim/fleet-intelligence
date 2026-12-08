@@ -10,12 +10,12 @@ web:
   repository: fleet-intelligence-web
   tag: local
 ingress:
-  host: fleet-intelligence.dev.mysunstrong.com
+  host: fleetintelligence.dev.sunstrongmonitoring.com
 config:
   fleetAuthMode: entra
   snowflakeRefreshSeconds: "0"
-  entraRedirectUri: https://fleet-intelligence.dev.mysunstrong.com
-  entraPostLogoutRedirectUri: https://fleet-intelligence.dev.mysunstrong.com/login
+  entraRedirectUri: https://fleetintelligence.dev.sunstrongmonitoring.com
+  entraPostLogoutRedirectUri: https://fleetintelligence.dev.sunstrongmonitoring.com/login
 analysis:
   suspend: true
   scheduled: "false"

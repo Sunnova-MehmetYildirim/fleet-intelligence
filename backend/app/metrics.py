@@ -11,6 +11,7 @@ from collections import Counter
 
 from app.classify import classify_all
 from app.models import DATA_MODE, FilterQuery, ProvisionalSettings, ReportingStatus, StageState, SystemRecord
+from app.search_filters import unpack_terms
 
 P = StageState.PRESENT
 A = StageState.ABSENT
@@ -44,30 +45,54 @@ def matches(row: SystemRecord, filters: FilterQuery) -> bool:
         return False
     if not filters.include_excluded and not row.expected:
         return False
+    fleet = unpack_terms(filters.fleet_type)
+    if fleet and row.population not in fleet:
+        return False
     # Commercial sites have no residential originator, finance type, or financial account.
-    # Those filters apply only inside the residential population.
+    # Those filters apply only inside the residential population. Several values in one
+    # category are OR. A value must still match exactly.
     if filters.population != "commercial":
-        if filters.originator and row.population == "residential" and row.originator != filters.originator:
+        origins = unpack_terms(filters.originator)
+        if origins and row.population == "residential" and row.originator not in origins:
             return False
-        if filters.originator and row.population == "commercial":
+        if origins and row.population == "commercial":
             return False
-        if filters.financial_account and row.population == "residential" and row.financial_account_id != filters.financial_account:
+        accounts = unpack_terms(filters.financial_account)
+        if accounts and row.population == "residential" and row.financial_account_id not in accounts:
             return False
-        if filters.financial_account and row.population == "commercial":
+        if accounts and row.population == "commercial":
             return False
-        if filters.finance_type and row.population == "residential" and row.finance_type != filters.finance_type:
+        finance = unpack_terms(filters.finance_type)
+        if finance and row.population == "residential" and row.finance_type not in finance:
             return False
-        if filters.finance_type and row.population == "commercial":
+        if finance and row.population == "commercial":
             return False
-    if filters.oem and row.oem_display != filters.oem and (row.oem_name or "") != filters.oem:
+    oems = unpack_terms(filters.oem)
+    if oems and row.oem_display not in oems and (row.oem_name or "") not in oems:
         return False
-    if filters.fund and row.fund != filters.fund:
+    funds = unpack_terms(filters.fund)
+    if funds and row.fund not in funds:
         return False
-    if filters.reporting_status:
-        if filters.reporting_status == ReportingStatus.PIPELINE_GAP.value:
-            if not row.pipeline_gap:
-                return False
-        elif row.reporting_status.value != filters.reporting_status:
+    statuses = unpack_terms(filters.reporting_status)
+    if statuses:
+        matched_status = False
+        for term in statuses:
+            if term == ReportingStatus.PIPELINE_GAP.value and row.pipeline_gap:
+                matched_status = True
+            elif row.reporting_status.value == term:
+                matched_status = True
+        if not matched_status:
+            return False
+    mapping = {term.casefold() for term in unpack_terms(filters.mapping_status)}
+    if mapping:
+        unmapped = row.reporting_status == ReportingStatus.UNMAPPED
+        if not (("unmapped" in mapping and unmapped) or ("mapped" in mapping and not unmapped)):
+            return False
+    recovery = unpack_terms(filters.recovery_type)
+    if recovery:
+        from app.recovery import category_for
+
+        if category_for(row) not in recovery:
             return False
     if filters.pipeline_gap_only and not row.pipeline_gap:
         return False
@@ -324,8 +349,14 @@ def sort_rows(rows: list[SystemRecord], sort: str, direction: str) -> list[Syste
     return sorted(rows, key=value, reverse=direction == "desc")
 
 
-def page_rows(rows: list[SystemRecord], filters: FilterQuery) -> dict:
+def page_rows(rows: list[SystemRecord], filters: FilterQuery, rank_q: str | None = None) -> dict:
     ordered = sort_rows(rows, filters.sort, filters.sort_dir)
+    token = (rank_q or "").strip()
+    if token:
+        from app.search_filters import annotate_match, is_full_token
+
+        if is_full_token(token):
+            ordered = sorted(ordered, key=lambda row: annotate_match(row, token).get("match_rank", 1))
     size = max(1, min(filters.page_size, 100))
     page = max(1, filters.page)
     start = (page - 1) * size
